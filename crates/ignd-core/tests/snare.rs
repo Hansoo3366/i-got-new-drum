@@ -1,0 +1,214 @@
+//! G1 두 막 + 공기 + 와이어 모델의 사전 등록 기준(experiments/log.md).
+// 테스트의 기준값 계산은 엔진의 libm 래퍼와 일부러 독립시킨다.
+#![allow(clippy::disallowed_methods)]
+
+use ignd_core::analysis::diagnose;
+use ignd_core::bessel::zeros_up_to;
+use ignd_core::snare::{air_stiffness, simulate, Head, Params};
+use std::f64::consts::PI;
+
+const MAX_DRIFT: f64 = 1e-9;
+const MAX_STEP_INCREASE: f64 = 1e-11;
+
+fn check_energy(seconds: f64, speeds: &[f64]) {
+    for &speed_m_s in speeds {
+        for strainer_on in [false, true] {
+            for damping in [false, true] {
+                let p = Params {
+                    seconds,
+                    speed_m_s,
+                    strainer_on,
+                    damping,
+                    record_energy: true,
+                    ..Params::default()
+                };
+                let o = simulate(&p).unwrap();
+                assert!(!o.diverged, "{speed_m_s} {strainer_on} {damping}");
+                if damping {
+                    assert!(
+                        o.max_step_increase < MAX_STEP_INCREASE,
+                        "{speed_m_s} on={strainer_on}: {}",
+                        o.max_step_increase
+                    );
+                } else {
+                    assert!(
+                        o.energy_drift < MAX_DRIFT,
+                        "{speed_m_s} on={strainer_on}: {}",
+                        o.energy_drift
+                    );
+                }
+                assert_eq!(o.wire_contacts > 0, strainer_on);
+            }
+        }
+    }
+}
+
+#[test]
+fn energy_is_conserved_short() {
+    check_energy(0.02, &[1.0, 30.0]);
+}
+
+#[test]
+#[ignore = "등록 기준 A 전체(0.5 s), --release로 실행"]
+fn energy_is_conserved_full() {
+    check_energy(0.5, &[1.0, 5.0, 15.0, 30.0]);
+}
+
+/// 축대칭 모드 (영점, 진동수, 모드 질량, ∫φdS)
+fn axisymmetric(head: &Head, radius: f64, count: usize) -> Vec<(f64, f64, f64)> {
+    let c = (head.tension_n_per_m / head.area_density_kg_m2).sqrt();
+    zeros_up_to(0, 400.0)
+        .into_iter()
+        .take(count)
+        .map(|z| {
+            let w = z * c / radius;
+            let j1 = ignd_core::math::jn(1, z);
+            let mass = head.area_density_kg_m2 * PI * radius * radius * j1 * j1;
+            (w, mass, 2.0 * PI * radius * radius * j1 / z)
+        })
+        .collect()
+}
+
+/// 공동으로 결합된 진동수: 1 + K·Σ a²/(m(ω_n² - ω²)) = 0 의 낮은 근들.
+fn coupled_frequencies(p: &Params, want: usize) -> Vec<f64> {
+    let k = air_stiffness(p);
+    let b = axisymmetric(&p.batter, p.radius_m, 60);
+    let r = axisymmetric(&p.resonant, p.radius_m, 60);
+    let f = |w: f64| {
+        let mut s = 1.0;
+        for (wn, m, a) in b.iter().chain(&r) {
+            s += k * a * a / (m * (wn * wn - w * w));
+        }
+        s
+    };
+    let mut poles: Vec<f64> = b.iter().chain(&r).map(|m| m.0).collect();
+    poles.sort_by(f64::total_cmp);
+    let mut roots = Vec::new();
+    // 극점 사이마다 f가 -∞에서 +∞(또는 반대)로 단조 증가하므로 근이 하나씩 있다.
+    let mut lo_bound = 1.0;
+    for pole in poles {
+        let (mut lo, mut hi) = (lo_bound * (1.0 + 1e-12), pole * (1.0 - 1e-12));
+        if hi > lo && f(lo).signum() != f(hi).signum() {
+            let s_lo = f(lo).signum();
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if f(mid).signum() == s_lo {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            roots.push(0.5 * (lo + hi) / (2.0 * PI));
+        }
+        lo_bound = pole;
+        if roots.len() >= want + 4 {
+            break;
+        }
+    }
+    roots
+}
+
+#[test]
+fn coupled_frequencies_have_physical_limits() {
+    // 공기를 없애면(K → 0) 결합 진동수는 독립 막의 진동수로 돌아가야 한다.
+    let p = Params {
+        depth_m: 1.0e6,
+        ..Params::default()
+    };
+    let f = coupled_frequencies(&p, 2);
+    let f01 = |h: &Head| {
+        2.404825557695773 / (2.0 * PI * 0.1778) * (h.tension_n_per_m / h.area_density_kg_m2).sqrt()
+    };
+    assert!((f[0] / f01(&p.batter) - 1.0).abs() < 1e-3, "{f:?}");
+}
+
+#[test]
+fn fdtd_matches_coupled_frequency_oracle() {
+    // 와이어 OFF. 낮은 축대칭 진동수 3개를 모달 오라클과 비교한다(등록 기준 B, 1%).
+    let p = Params {
+        strainer_on: false,
+        seconds: 1.0,
+        speed_m_s: 2.0,
+        ..Params::default()
+    };
+    let want = coupled_frequencies(&p, 6);
+    let o = simulate(&p).unwrap();
+    // 윗막 부피와 아랫막 부피를 더하고 뺀 신호에 서로 다른 결합 모드가 실린다.
+    let mut measured: Vec<f64> = Vec::new();
+    for sign in [1.0, -1.0] {
+        let v: Vec<f64> = o
+            .batter_volume
+            .iter()
+            .zip(&o.resonant_volume)
+            .map(|(a, b)| a + sign * b)
+            .collect();
+        // 부피 변위의 2차 차분(가속도)으로 바꿔 저주파 드리프트를 없앤다.
+        let acc: Vec<f64> = v.windows(3).map(|w| w[0] - 2.0 * w[1] + w[2]).collect();
+        let peak = acc.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let d = diagnose(&acc.iter().map(|x| x / peak).collect::<Vec<_>>(), 48_000).unwrap();
+        measured.extend(d.mode_peaks.iter().map(|m| m.hz));
+    }
+    println!("oracle {:?}", &want[..4]);
+    println!("measured {measured:?}");
+    for f in &want[..3] {
+        let best = measured
+            .iter()
+            .map(|m| (m / f - 1.0).abs())
+            .fold(f64::INFINITY, f64::min);
+        println!("{f:.2} Hz -> {:+.3}%", best * 100.0);
+        assert!(best < 0.01, "{f} Hz: 최소 오차 {best}");
+    }
+}
+
+#[test]
+fn air_coupling_moves_the_resonant_head() {
+    // 공기가 없으면 윗막을 쳐도 아랫막은 움직이지 않는다.
+    let run = |air| {
+        simulate(&Params {
+            air,
+            strainer_on: false,
+            seconds: 0.05,
+            ..Params::default()
+        })
+        .unwrap()
+    };
+    let peak = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    assert_eq!(peak(&run(false).resonant_volume), 0.0);
+    assert!(peak(&run(true).resonant_volume) > 0.0);
+}
+
+#[test]
+fn dry_radiation_matches_low_frequency_monopole() {
+    // 저주파에서는 배플 원판의 음압이 부피 가속도 하나로 정해진다:
+    // p(t) = ±ρ0/(2πs)·V''(t - s/c). 윗막은 -(아래로 움직이면 희박), 아랫막은 +(아래가 바깥).
+    let o = simulate(&Params {
+        strainer_on: false,
+        seconds: 0.2,
+        ..Params::default()
+    })
+    .unwrap();
+    let fs = 48_000.0;
+    let rho0 = ignd_core::radiation::AIR_DENSITY;
+    let c = ignd_core::radiation::SOUND_SPEED;
+    for (volume, pressure, sign, z) in [
+        (&o.batter_volume, &o.batter_pressure, -1.0, 1.0),
+        (&o.resonant_volume, &o.resonant_pressure, 1.0, 1.0 + 0.1397),
+    ] {
+        let acc = |i: usize| (volume[i] - 2.0 * volume[i - 1] + volume[i - 2]) * fs * fs;
+        // 예상 신호: 지연은 1/c·z ~ 1/c·√(z²+R²) 사이이므로 정수 지연으로 근사한다.
+        let delay = (z / c * fs).round() as usize;
+        let expected = |i: usize| sign * rho0 / (2.0 * PI * z) * acc(i - delay);
+        // 20 ms 이후의 저역 구간. 같은 부호(양의 상관)이고 크기 비율이 거리 변화 안에 있어야 한다.
+        let (mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0);
+        for (i, &p) in pressure.iter().enumerate().take(9000).skip(1000) {
+            let q = expected(i);
+            xy += p * q;
+            xx += q * q;
+            yy += p * p;
+        }
+        let corr = xy / (xx * yy).sqrt();
+        assert!(corr > 0.97, "상관 {corr}");
+        let ratio = (yy / xx).sqrt();
+        assert!((0.94..=1.01).contains(&ratio), "크기 비율 {ratio}");
+    }
+}

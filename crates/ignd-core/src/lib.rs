@@ -3,9 +3,11 @@
 
 pub mod analysis;
 pub mod bessel;
+pub mod collision;
 pub mod contact;
 pub mod math;
 pub mod membrane;
 pub mod radiation;
 pub mod render;
+pub mod snare;
 pub mod spec;
