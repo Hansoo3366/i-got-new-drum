@@ -97,6 +97,8 @@ pub struct Output {
     /// 윗막, 아랫막 각각의 축상 기여(진단용)
     pub batter_pressure: Vec<f64>,
     pub resonant_pressure: Vec<f64>,
+    /// `simulate_with`에 준 관측점별 음압(윗막 + 아랫막)
+    pub probes: Vec<Vec<f64>>,
     /// 윗막의 부피 변위 ∫u dS (진동수 진단용)
     pub batter_volume: Vec<f64>,
     pub resonant_volume: Vec<f64>,
@@ -114,6 +116,29 @@ struct Ring {
     /// 시작 지연 이후 4탭의 계수(음압 기여)
     delay: usize,
     taps: [f64; 4],
+}
+
+impl Ring {
+    /// 거리 s의 점원: 지연을 3차 라그랑주 4탭으로 나눈다. lag[i]는 지연 base + 1 - i.
+    fn at(s: f64, gain: f64, k: f64) -> Ring {
+        let d = s / SOUND_SPEED / k;
+        let base = d.ceil();
+        let mu = base - d;
+        let lag = [
+            -mu * (mu - 1.0) * (mu - 2.0) / 6.0,
+            (mu + 1.0) * (mu - 1.0) * (mu - 2.0) / 2.0,
+            -(mu + 1.0) * mu * (mu - 2.0) / 2.0,
+            (mu + 1.0) * mu * (mu - 1.0) / 6.0,
+        ];
+        let mut taps = [0.0; 4];
+        for (i, l) in lag.iter().enumerate() {
+            taps[3 - i] = gain / s * l;
+        }
+        Ring {
+            delay: base as usize - 2,
+            taps,
+        }
+    }
 }
 
 struct Membrane {
@@ -215,28 +240,44 @@ impl Membrane {
             .map(|r2| {
                 let rho = sqrt(r2 as f64) * self.h;
                 let s = sqrt(z * z + rho * rho);
-                let d = s / SOUND_SPEED / k;
-                let base = d.ceil();
-                let mu = base - d;
-                let lag = [
-                    -mu * (mu - 1.0) * (mu - 2.0) / 6.0,
-                    (mu + 1.0) * (mu - 1.0) * (mu - 2.0) / 2.0,
-                    -(mu + 1.0) * mu * (mu - 2.0) / 2.0,
-                    (mu + 1.0) * mu * (mu - 1.0) / 6.0,
-                ];
-                // lag[i]는 지연 base + 1 - i
-                let mut taps = [0.0; 4];
-                for (i, l) in lag.iter().enumerate() {
-                    taps[3 - i] = gain / s * l;
-                }
-                Ring {
-                    delay: base as usize - 2,
-                    taps,
-                }
+                Ring::at(s, gain, k)
             })
             .collect();
         let count = self.rings.len();
         self.ring_sum = [vec![0.0; count], vec![0.0; count], vec![0.0; count]];
+    }
+
+    /// 관측점(막 중심 기준 x, y와 막 위 높이 z)에서 노드별 지연과 4탭. 고리로 묶을 수 없어 노드마다 계산한다.
+    fn probe_taps(&self, at: [f64; 3], sign: f64, k: f64) -> Vec<Ring> {
+        let gain = sign * AIR_DENSITY / (2.0 * PI) * self.h * self.h;
+        let mut out = Vec::with_capacity(self.nodes());
+        for (j, (s, e)) in self.spans.iter().enumerate() {
+            let dy = at[1] - (j as f64 - self.half as f64) * self.h;
+            for i in *s..*e {
+                let dx = at[0] - (i as f64 - self.half as f64) * self.h;
+                let r = sqrt(dx * dx + dy * dy + at[2] * at[2]);
+                out.push(Ring::at(r, gain, k));
+            }
+        }
+        out
+    }
+
+    /// 이 스텝의 노드별 가속도를 관측점 음압에 싣는다. `advance` 뒤에 부른다(un은 두 스텝 전 값).
+    fn radiate_probe(&self, taps: &[Ring], step: usize, k: f64, out: &mut [f64]) {
+        let inv = 1.0 / (k * k);
+        let mut at = 0;
+        for (j, (s, e)) in self.spans.iter().enumerate() {
+            for p in j * self.n + s..j * self.n + e {
+                let acc = (self.u[p] - 2.0 * self.up[p] + self.un[p]) * inv;
+                let ring = &taps[at];
+                at += 1;
+                for (t, w) in ring.taps.iter().enumerate() {
+                    if let Some(o) = out.get_mut(step + ring.delay + t) {
+                        *o += acc * w;
+                    }
+                }
+            }
+        }
     }
 
     fn predict(&mut self) {
@@ -353,12 +394,26 @@ impl Membrane {
 }
 
 pub fn simulate(p: &Params) -> Result<Output, String> {
+    simulate_with(p, &[])
+}
+
+/// 관측점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m]. 아랫막까지의 거리에는 깊이를 더한다.
+pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
     let mut batter = Membrane::new(&p.batter, p.radius_m, k, p.damping);
     let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping);
     batter.build_rings(DRY_DISTANCE_M, -1.0, k);
     resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k);
+    let probe_taps: Vec<(Vec<Ring>, Vec<Ring>)> = probes
+        .iter()
+        .map(|q| {
+            (
+                batter.probe_taps(*q, -1.0, k),
+                resonant.probe_taps([q[0], q[1], q[2] + p.depth_m], 1.0, k),
+            )
+        })
+        .collect();
     let b1 = if p.damping { DAMPING_B1 } else { 0.0 };
     let c2b = p.batter.tension_n_per_m / p.batter.area_density_kg_m2;
     let c2r = p.resonant.tension_n_per_m / p.resonant.area_density_kg_m2;
@@ -455,6 +510,7 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
         pressure: vec![0.0; steps],
         batter_pressure: vec![0.0; steps],
         resonant_pressure: vec![0.0; steps],
+        probes: vec![vec![0.0; steps]; probes.len()],
         batter_nodes: batter.nodes(),
         resonant_nodes: resonant.nodes(),
         contact_points: wn * strands,
@@ -549,6 +605,10 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
 
         batter.radiate(step, k, &mut out.batter_pressure);
         resonant.radiate(step, k, &mut out.resonant_pressure);
+        for ((b, r), o) in probe_taps.iter().zip(&mut out.probes) {
+            batter.radiate_probe(b, step, k, o);
+            resonant.radiate_probe(r, step, k, o);
+        }
         out.batter_volume.push(batter.volume);
         out.resonant_volume.push(resonant.volume);
         if !batter.volume.is_finite() || batter.volume.abs() > 1e3 {
@@ -564,4 +624,113 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
     out.energy_drift = drift;
     out.max_step_increase = increase;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{cos, jn, sin};
+
+    const K: f64 = 1.0 / 48_000.0;
+    const OMEGA: f64 = 2.0 * PI * 1000.0;
+    const FAR: f64 = 100.0;
+
+    /// 막 전체가 `shape(x, y)·cos(ωt)`로 움직일 때 먼 관측점(θ, φ)의 음압 진폭
+    fn amplitude(shape: &dyn Fn(f64, f64) -> f64, theta: f64, phi: f64) -> f64 {
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.353,
+        };
+        let mut m = Membrane::new(&head, 0.1778, K, true);
+        let at = [
+            FAR * sin(theta) * cos(phi),
+            FAR * sin(theta) * sin(phi),
+            FAR * cos(theta),
+        ];
+        let taps = m.probe_taps(at, 1.0, K);
+        let steps = 14_600;
+        let mut out = vec![0.0; steps + 400];
+        for step in 0..steps {
+            let t = step as f64 * K;
+            for j in 0..m.n {
+                let (s, e) = m.spans[j];
+                for i in s..e {
+                    let p = j * m.n + i;
+                    let v = shape(
+                        (i as f64 - m.half as f64) * m.h,
+                        (j as f64 - m.half as f64) * m.h,
+                    );
+                    m.u[p] = v * cos(OMEGA * t);
+                    m.up[p] = v * cos(OMEGA * (t - K));
+                    m.un[p] = v * cos(OMEGA * (t - 2.0 * K));
+                }
+            }
+            m.radiate_probe(&taps, step, K, &mut out);
+        }
+        out[14_100..14_580]
+            .iter()
+            .fold(0.0f64, |a, v| a.max(v.abs()))
+    }
+
+    /// 등록 기준 O2와 그 절대값: 먼 관측점의 피스톤 음압 ρω²a²/(2r)·2J1(x)/x, x = ka sinθ
+    #[test]
+    #[ignore = "수 초 걸리므로 --release로 실행"]
+    fn probe_piston_level_and_directivity() {
+        let axis = amplitude(&|_, _| 1.0, 0.0, 0.0);
+        let a = 0.1778;
+        let level = AIR_DENSITY * OMEGA * OMEGA * a * a / (2.0 * FAR);
+        assert!((axis / level - 1.0).abs() < 0.02, "{axis} {level}");
+        let x = OMEGA / SOUND_SPEED * a * 0.5;
+        let expected = 2.0 * jn(1, x) / x;
+        for phi in [0.0, PI / 2.0] {
+            let side = amplitude(&|_, _| 1.0, PI / 6.0, phi);
+            assert!((side / axis / expected - 1.0).abs() < 0.02, "{phi}");
+        }
+    }
+
+    /// m = 1 모드: 먼 관측점의 크기는 2π·|∫J1(αr)J1(kr sinθ)r dr|·|cos φ|에 비례한다.
+    #[test]
+    #[ignore = "수 초 걸리므로 --release로 실행"]
+    fn probe_dipole_mode() {
+        let a = 0.1778;
+        let alpha = 3.831_705_970_207_512 / a;
+        let ks = OMEGA / SOUND_SPEED * 0.5;
+        let n = 20_000;
+        let mut integral = 0.0;
+        for i in 0..n {
+            let r = (i as f64 + 0.5) / n as f64 * a;
+            integral += jn(1, alpha * r) * jn(1, ks * r) * r;
+        }
+        integral *= a / n as f64;
+        let expected = AIR_DENSITY * OMEGA * OMEGA / FAR * integral.abs();
+        let shape = |x: f64, y: f64| {
+            let r = sqrt(x * x + y * y);
+            if r == 0.0 {
+                0.0
+            } else {
+                jn(1, alpha * r) * x / r
+            }
+        };
+        let x_side = amplitude(&shape, PI / 6.0, 0.0);
+        assert!(
+            (x_side / expected - 1.0).abs() < 0.02,
+            "{x_side} {expected}"
+        );
+        let y_side = amplitude(&shape, PI / 6.0, PI / 2.0);
+        assert!(y_side < 0.01 * expected, "{y_side}");
+    }
+
+    /// 등록 기준 O1: θ = 0 관측점은 축상 출력과 같다.
+    #[test]
+    fn probe_on_axis_matches_dry() {
+        let p = Params {
+            seconds: 0.01,
+            ..Params::default()
+        };
+        let o = simulate_with(&p, &[[0.0, 0.0, DRY_DISTANCE_M]]).unwrap();
+        let peak = o.pressure.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for (a, b) in o.pressure.iter().zip(&o.probes[0]) {
+            assert!((a - b).abs() <= 1e-9 * peak);
+        }
+    }
 }
