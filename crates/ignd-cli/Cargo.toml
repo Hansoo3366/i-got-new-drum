@@ -13,3 +13,9 @@ ignd-core = { path = "../ignd-core" }
 hound = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# G0.5 스파이크. 안정성 테스트가 cargo test에서 돌도록 test를 켠다.
+[[example]]
+name = "g05_spike"
+path = "examples/g05_spike/main.rs"
+test = true
