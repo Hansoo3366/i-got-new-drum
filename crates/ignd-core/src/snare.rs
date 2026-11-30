@@ -65,6 +65,12 @@ pub struct Params {
     pub tension_modulation: f64,
     /// 윗막 격자를 잡을 때 쓰는 최대 장력 배수(T_max/T0). 1이면 기본 격자.
     pub tension_headroom: f64,
+    /// 와이어 끝을 아랫막 쪽으로 밀어 넣는 깊이 [m]. 0이면 정적 이완을 하지 않는다(간격 0).
+    pub wire_preload_m: f64,
+    /// 줄별 간격 편차의 크기 [m]. 줄 t의 예압은 preload + spread·ξ_t.
+    pub wire_gap_spread_m: f64,
+    /// 줄별 장력 편차의 크기(비율).
+    pub wire_tension_spread: f64,
     pub damping: bool,
     pub record_energy: bool,
 }
@@ -100,6 +106,9 @@ impl Default for Params {
             contact_stiffness: CONTACT_STIFFNESS,
             tension_modulation: 0.0,
             tension_headroom: 1.0,
+            wire_preload_m: 0.0,
+            wire_gap_spread_m: 0.0,
+            wire_tension_spread: 0.0,
             damping: true,
             record_energy: false,
         }
@@ -443,6 +452,21 @@ impl Membrane {
         self.volume = self.node_sum(&self.u);
     }
 
+    /// 정지한 초기 변위에서 시작할 때 첫 가속도가 0이 되도록 고리 합을 채운다.
+    fn prime_rings(&mut self) {
+        let mut sum = vec![0.0; self.rings.len()];
+        let mut at = 0;
+        for (j, (s, e)) in self.spans.iter().enumerate() {
+            for v in &self.u[j * self.n + s..j * self.n + e] {
+                sum[self.ring_of[at] as usize] += v;
+                at += 1;
+            }
+        }
+        for k in &mut self.ring_sum {
+            k.copy_from_slice(&sum);
+        }
+    }
+
     /// 이 스텝의 가속도를 고리별로 더해 음압 버퍼의 미래 위치에 나눠 싣는다.
     /// 고리 합의 2차 차분이 가속도 합과 같으므로 노드는 한 번만 읽는다.
     fn radiate(&mut self, step: usize, k: f64, out: &mut [f64]) {
@@ -535,9 +559,25 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         }
     }
     let wb = if p.damping { w.damping_per_s * k } else { 0.0 };
-    let wlam = w.tension_n / w.density_kg_m * k * k / (h * h);
-    if wlam > 1.0 {
-        return Err(format!("와이어 CFL 위반: λ² = {wlam}"));
+    // 줄별 예압(간격)과 장력. 난수가 아니라 고정 수열이다.
+    let sequence = |t: usize, ratio: f64| {
+        let x = (t as f64 + 1.0) * ratio;
+        2.0 * (x - x.floor()) - 1.0
+    };
+    let preload: Vec<f64> = (0..strands)
+        .map(|t| p.wire_preload_m + p.wire_gap_spread_m * sequence(t, 0.618_033_988_749_894_9))
+        .collect();
+    let wlam: Vec<f64> = (0..strands)
+        .map(|t| {
+            let tension =
+                w.tension_n * (1.0 + p.wire_tension_spread * sequence(t, 0.754_877_666_246_692_8));
+            tension / w.density_kg_m * k * k / (h * h)
+        })
+        .collect();
+    if let Some(l) = wlam.iter().copied().reduce(f64::max) {
+        if l > 1.0 {
+            return Err(format!("와이어 CFL 위반: λ² = {l}"));
+        }
     }
     let wcell = w.density_kg_m * h;
     let gw = k * k / wcell / (1.0 + wb);
@@ -548,6 +588,85 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         vec![0.0; stride * strands],
         vec![0.0; stride * strands],
     );
+
+    // 예압이 있으면 강한 감쇠로 정지할 때까지 이완한 정적 평형에서 시작한다(본 계산과 같은 접촉식, 공기 압력 0).
+    let has_preload = preload.iter().any(|d| *d != 0.0);
+    let mut static_dv = 0.0;
+    let mut static_energy = 0.0;
+    if strands > 0 && has_preload {
+        let (bm, bw) = (1500.0, 400.0);
+        let (am, aw) = (1.0 / (1.0 + bm * k), 1.0 / (1.0 + bw * k));
+        let lam_r = resonant.lam;
+        let (gmr, gwr) = (am * k * k / resonant.cell, aw * k * k / wcell);
+        let mut settled = false;
+        for _ in 0..(3.0 * p.fs) as usize {
+            let mut speed_max = 0.0f64;
+            for j in 1..n - 1 {
+                let (s, e) = resonant.spans[j];
+                for q in j * n + s..j * n + e {
+                    let lu = resonant.u[q - 1]
+                        + resonant.u[q + 1]
+                        + resonant.u[q - n]
+                        + resonant.u[q + n]
+                        - 4.0 * resonant.u[q];
+                    resonant.un[q] =
+                        am * (2.0 * resonant.u[q] - (1.0 - bm * k) * resonant.up[q] + lam_r * lu);
+                }
+            }
+            for t in 0..strands {
+                let r = t * stride;
+                for c in 1..=wn {
+                    let i = r + c;
+                    let lw = ww[i - 1] + ww[i + 1] - 2.0 * ww[i];
+                    wx[i] = aw * (2.0 * ww[i] - (1.0 - bw * k) * wp[i] + wlam[t] * lw);
+                }
+                for c in 1..=wn {
+                    let i = r + c;
+                    let node = row_of(t) * n + col_of(c - 1);
+                    let e = resonant.up[node] - wp[i] + preload[t];
+                    let s = resonant.un[node] - wx[i] + preload[t] - e;
+                    let f = law_w.solve(e, s, gmr + gwr);
+                    resonant.un[node] -= gmr * f;
+                    wx[i] += gwr * f;
+                    speed_max = speed_max.max((wx[i] - ww[i]).abs() / k);
+                }
+            }
+            for q in 0..resonant.un.len() {
+                speed_max = speed_max.max((resonant.un[q] - resonant.u[q]).abs() / k);
+            }
+            std::mem::swap(&mut resonant.up, &mut resonant.u);
+            std::mem::swap(&mut resonant.u, &mut resonant.un);
+            std::mem::swap(&mut wp, &mut ww);
+            std::mem::swap(&mut ww, &mut wx);
+            if speed_max < 1e-9 {
+                settled = true;
+                break;
+            }
+        }
+        if !settled {
+            return Err("예압의 정적 평형이 3 s 안에 수렴하지 않았습니다".into());
+        }
+        resonant.up.copy_from_slice(&resonant.u);
+        resonant.un.fill(0.0);
+        wp.copy_from_slice(&ww);
+        wx.fill(0.0);
+        resonant.volume = resonant.node_sum(&resonant.u);
+        resonant.volume_prev = resonant.volume;
+        static_dv = -resonant.volume;
+        resonant.prime_rings();
+        resonant.un.copy_from_slice(&resonant.u);
+        static_energy = resonant.kinetic_and_potential(c2r, b1, k);
+        for t in 0..strands {
+            for c in 1..=wn {
+                let i = t * stride + c;
+                let lap = 2.0 * ww[i] - ww[i - 1] - ww[i + 1];
+                static_energy += 0.5 * wlam[t] * wcell / (k * k) * ww[i] * lap;
+                let node = row_of(t) * n + col_of(c - 1);
+                static_energy += law_w.potential(resonant.u[node] - ww[i] + preload[t]);
+            }
+        }
+        resonant.un.fill(0.0);
+    }
 
     // 스틱: 윗막의 타격점 원판
     let bn = batter.n;
@@ -633,23 +752,23 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
     };
     let mut drift = 0.0f64;
     let mut increase = 0.0f64;
-    let mut previous = scale;
+    let mut previous = scale + static_energy;
 
     for step in 0..steps {
         batter.predict();
         resonant.predict();
         // 공기: 현재 부피 변화로 압력을 정한다(도약 격자의 2차 퍼텐셜).
-        let dv = batter.volume - resonant.volume;
+        let dv = batter.volume - resonant.volume - static_dv;
         let pressure = air * dv;
         if air != 0.0 {
             batter.push_uniform(-pressure * batter.h * batter.h);
             resonant.push_uniform(pressure * resonant.h * resonant.h);
         }
-        for t in 0..strands {
+        for (t, lam) in wlam.iter().enumerate() {
             let r = t * stride;
             for i in r + 1..=r + wn {
                 let lw = ww[i - 1] + ww[i + 1] - 2.0 * ww[i];
-                wx[i] = (2.0 * ww[i] - (1.0 - wb) * wp[i] + wlam * lw) / (1.0 + wb);
+                wx[i] = (2.0 * ww[i] - (1.0 - wb) * wp[i] + lam * lw) / (1.0 + wb);
             }
         }
         // 스틱(윗막)
@@ -716,14 +835,14 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         out.strike_force.push(fs);
         // 와이어(아랫막): 노드마다 독립인 스칼라 식
         let mut wire_total = 0.0;
-        for t in 0..strands {
+        for (t, offset) in preload.iter().enumerate() {
             let r = t * stride;
             let row = row_of(t) * n;
             for c in 1..=wn {
                 let i = r + c;
                 let node = row + col_of(c - 1);
-                let e = resonant.up[node] - wp[i];
-                let s = resonant.un[node] - wx[i] - e;
+                let e = resonant.up[node] - wp[i] + offset;
+                let s = resonant.un[node] - wx[i] + offset - e;
                 let f = law_w.solve(e, s, resonant.gain + gw);
                 if f != 0.0 {
                     resonant.un[node] -= resonant.gain * f;
@@ -744,18 +863,18 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                 let pair = batter.berger_pair();
                 e += p.tension_modulation / (4.0 * area) * pair * pair;
             }
-            let dv_new = batter.node_sum(&batter.un) - resonant.node_sum(&resonant.un);
+            let dv_new = batter.node_sum(&batter.un) - resonant.node_sum(&resonant.un) - static_dv;
             e += 0.5 * air * dv * dv_new;
             for t in 0..strands {
                 for c in 1..=wn {
                     let i = t * stride + c;
                     let v = (wx[i] - ww[i]) / k;
                     let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
-                    e += wcell * 0.5 * v * v + 0.5 * w.tension_n / h * ww[i] * lap;
+                    e += wcell * 0.5 * v * v + 0.5 * wlam[t] * wcell / (k * k) * ww[i] * lap;
                     let node = row_of(t) * n + col_of(c - 1);
                     e += 0.5
-                        * (law_w.potential(resonant.un[node] - wx[i])
-                            + law_w.potential(resonant.u[node] - ww[i]));
+                        * (law_w.potential(resonant.un[node] - wx[i] + preload[t])
+                            + law_w.potential(resonant.u[node] - ww[i] + preload[t]));
                 }
             }
             let v = (xn - x) / k;
@@ -773,7 +892,7 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
             if !e.is_finite() {
                 out.diverged = true;
             }
-            drift = drift.max(((e - scale) / scale).abs());
+            drift = drift.max(((e - scale - static_energy) / scale).abs());
             increase = increase.max((e - previous) / scale);
             previous = e;
         }

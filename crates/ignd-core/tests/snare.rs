@@ -75,6 +75,60 @@ fn stick_bending_energy_is_conserved_full() {
 }
 
 /// 장력 변조(등록 기준 T0)도 같은 합격선을 지킨다.
+fn preloaded() -> Params {
+    Params {
+        wire_preload_m: 1.0e-3,
+        wire_gap_spread_m: 1.0e-4,
+        wire_tension_spread: 0.2,
+        ..Params::default()
+    }
+}
+
+/// 등록 기준 W0: 예압·간격·장력 편차가 있어도 같은 합격선을 지킨다.
+#[test]
+fn wire_preload_energy_is_conserved_short() {
+    for speed_m_s in [1.0, 30.0] {
+        for damping in [false, true] {
+            let o = simulate(&Params {
+                seconds: 0.02,
+                speed_m_s,
+                damping,
+                record_energy: true,
+                ..preloaded()
+            })
+            .unwrap();
+            assert!(!o.diverged);
+            assert!(o.wire_contacts > 0);
+            if damping {
+                assert!(
+                    o.max_step_increase < MAX_STEP_INCREASE,
+                    "{speed_m_s}: {}",
+                    o.max_step_increase
+                );
+            } else {
+                assert!(
+                    o.energy_drift < MAX_DRIFT,
+                    "{speed_m_s}: {}",
+                    o.energy_drift
+                );
+            }
+        }
+    }
+}
+
+/// 타격이 없으면 예압만으로는 소리가 나지 않는다(정적 평형에서 시작).
+#[test]
+fn wire_preload_alone_is_silent() {
+    let o = simulate(&Params {
+        seconds: 0.05,
+        speed_m_s: 0.0,
+        ..preloaded()
+    })
+    .unwrap();
+    let peak = o.pressure.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(peak <= 0.1, "{peak}");
+}
+
 #[test]
 fn tension_modulation_energy_is_conserved_short() {
     let base = Params {
