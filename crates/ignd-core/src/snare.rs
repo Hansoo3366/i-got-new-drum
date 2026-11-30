@@ -55,9 +55,19 @@ pub struct Params {
     /// 타격점 r/R. y축 위(와이어와 직각 방향)에 있다.
     pub strike_rho: f64,
     pub speed_m_s: f64,
+    /// 스틱 강체 유효 질량 [kg]
+    pub stick_mass_kg: f64,
+    /// 스틱 굽힘 모드(`STICK_MODES`)를 켠다. 실험용이며 기본은 끔.
+    pub stick_bending: bool,
     pub damping: bool,
     pub record_energy: bool,
 }
+
+/// 스틱 굽힘 모드 진동수 [Hz] (Wagner 2006 실측, 5B 53 g)와 균일 막대 근사의 모드 질량 M/4 [kg].
+/// 감쇠비는 추정값이다.
+pub const STICK_MODES_HZ: [f64; 4] = [400.0, 1000.0, 1730.0, 2770.0];
+pub const STICK_MODE_MASS_KG: f64 = 0.01325;
+pub const STICK_MODE_DAMPING_RATIO: f64 = 0.01;
 
 impl Default for Params {
     fn default() -> Self {
@@ -79,6 +89,8 @@ impl Default for Params {
             seconds: 0.5,
             strike_rho: 0.3,
             speed_m_s: 5.0,
+            stick_mass_kg: STICK_EFFECTIVE_MASS_KG,
+            stick_bending: false,
             damping: true,
             record_energy: false,
         }
@@ -102,6 +114,8 @@ pub struct Output {
     /// 윗막의 부피 변위 ∫u dS (진동수 진단용)
     pub batter_volume: Vec<f64>,
     pub resonant_volume: Vec<f64>,
+    /// 스틱–윗막 접촉력 [N]
+    pub strike_force: Vec<f64>,
     pub energy_drift: f64,
     pub max_step_increase: f64,
     pub diverged: bool,
@@ -393,6 +407,17 @@ impl Membrane {
     }
 }
 
+/// 굽힘 모드의 도약 계수 (1/(1+ζωk), (ωk)²)
+fn mode_coefficients(hz: f64, k: f64, damping: bool) -> (f64, f64) {
+    let w = 2.0 * PI * hz;
+    let z = if damping {
+        STICK_MODE_DAMPING_RATIO * w * k
+    } else {
+        0.0
+    };
+    (1.0 / (1.0 + z), w * w * k * k)
+}
+
 pub fn simulate(p: &Params) -> Result<Output, String> {
     simulate_with(p, &[])
 }
@@ -500,9 +525,25 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
         }
         s
     };
-    let mass = STICK_EFFECTIVE_MASS_KG;
+    let mass = p.stick_mass_kg;
     let gs = k * k / mass;
     let (mut xp, mut x) = (-k * p.speed_m_s, 0.0);
+    // 굽힘 모드: 팁 변위 = x + Σq_i. q_i'' + 2ζω q_i' + ω²q_i = -F/m_i (힘은 스틱을 막 밖으로 민다)
+    let mode_count = if p.stick_bending { 4 } else { 0 };
+    let gq = k * k / STICK_MODE_MASS_KG;
+    let (mut qp, mut q) = ([0.0; 4], [0.0; 4]);
+    let mut qn = [0.0; 4];
+    let mut mode_a = [0.0; 4]; // 1/(1+ζωk)
+    let mut mode_lam = [0.0; 4]; // (ωk)²
+    for i in 0..mode_count {
+        (mode_a[i], mode_lam[i]) = mode_coefficients(STICK_MODES_HZ[i], k, p.damping);
+    }
+    let mode_z = |i: usize| 1.0 / mode_a[i] - 1.0;
+    // 팁이 다음 스텝에 받는 유연도: 강체 + 모드의 합
+    let mut tip_gain = gs;
+    for a in mode_a.iter().take(mode_count) {
+        tip_gain += gq * a;
+    }
     let air = if p.air { air_stiffness(p) } else { 0.0 };
     let scale = 0.5 * mass * p.speed_m_s * p.speed_m_s;
 
@@ -539,13 +580,25 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
         }
         // 스틱(윗막)
         let x_free = 2.0 * x - xp;
-        let eta = xp - under(&batter.up);
-        let s_free = x_free - under(&batter.un) - eta;
-        let fs = law_s.solve(eta, s_free, batter.gain * disc_sq + gs);
+        let mut tip_free = x_free;
+        let mut tip_old = xp;
+        for i in 0..mode_count {
+            // 감쇠 도약: (1+z)q⁺ = (2-λ)q - (1-z)q⁻ - F·k²/m
+            qn[i] = mode_a[i] * ((2.0 - mode_lam[i]) * q[i] - (1.0 - mode_z(i)) * qp[i]);
+            tip_free += qn[i];
+            tip_old += qp[i];
+        }
+        let eta = tip_old - under(&batter.up);
+        let s_free = tip_free - under(&batter.un) - eta;
+        let fs = law_s.solve(eta, s_free, batter.gain * disc_sq + tip_gain);
         for (q, v) in &disc {
             batter.un[*q] += batter.gain * v * fs;
         }
         let xn = x_free - gs * fs;
+        for i in 0..mode_count {
+            qn[i] -= mode_a[i] * gq * fs;
+        }
+        out.strike_force.push(fs);
         // 와이어(아랫막): 노드마다 독립인 스칼라 식
         for t in 0..strands {
             let r = t * stride;
@@ -584,10 +637,17 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
                 }
             }
             let v = (xn - x) / k;
-            e += 0.5 * mass * v * v
-                + 0.5
-                    * (law_s.potential(xn - under(&batter.un))
-                        + law_s.potential(x - under(&batter.u)));
+            let (mut tip_new, mut tip_now) = (xn, x);
+            e += 0.5 * mass * v * v;
+            for i in 0..mode_count {
+                let vq = (qn[i] - q[i]) / k;
+                e += 0.5 * STICK_MODE_MASS_KG * (vq * vq + mode_lam[i] / (k * k) * qn[i] * q[i]);
+                tip_new += qn[i];
+                tip_now += q[i];
+            }
+            e += 0.5
+                * (law_s.potential(tip_new - under(&batter.un))
+                    + law_s.potential(tip_now - under(&batter.u)));
             if !e.is_finite() {
                 out.diverged = true;
             }
@@ -602,6 +662,8 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
         std::mem::swap(&mut ww, &mut wx);
         xp = x;
         x = xn;
+        qp = q;
+        q = qn;
 
         batter.radiate(step, k, &mut out.batter_pressure);
         resonant.radiate(step, k, &mut out.resonant_pressure);
@@ -718,6 +780,41 @@ mod tests {
         );
         let y_side = amplitude(&shape, PI / 6.0, PI / 2.0);
         assert!(y_side < 0.01 * expected, "{y_side}");
+    }
+
+    /// 굽힘 모드의 자유 진동수와 감쇠(도약법의 분산 0.6%까지 허용)
+    #[test]
+    fn stick_mode_rings_at_its_frequency() {
+        for hz in STICK_MODES_HZ {
+            let (a, lam) = mode_coefficients(hz, K, true);
+            let z = 1.0 / a - 1.0;
+            let (mut qp, mut q) = (1.0, 1.0);
+            let (mut crossings, mut first, mut last) = (0u32, 0.0, 0.0);
+            let mut amplitude = 0.0f64;
+            for n in 0..4800 {
+                let qn = a * ((2.0 - lam) * q - (1.0 - z) * qp);
+                if q < 0.0 && qn >= 0.0 {
+                    let t = n as f64 + 1.0 - qn / (qn - q);
+                    if crossings == 0 {
+                        first = t;
+                    }
+                    last = t;
+                    crossings += 1;
+                }
+                if n > 4800 - 240 {
+                    amplitude = amplitude.max(qn.abs());
+                }
+                (qp, q) = (q, qn);
+            }
+            let f = f64::from(crossings - 1) / ((last - first) * K);
+            assert!((f / hz - 1.0).abs() < 0.006, "{hz} -> {f}");
+            let expected =
+                crate::math::exp(-STICK_MODE_DAMPING_RATIO * 2.0 * PI * hz * (4800.0 - 240.0) * K);
+            assert!(
+                (amplitude / expected - 1.0).abs() < 0.1,
+                "{hz}: {amplitude} {expected}"
+            );
+        }
     }
 
     /// 등록 기준 O1: θ = 0 관측점은 축상 출력과 같다.

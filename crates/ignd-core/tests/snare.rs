@@ -11,6 +11,10 @@ const MAX_DRIFT: f64 = 1e-9;
 const MAX_STEP_INCREASE: f64 = 1e-11;
 
 fn check_energy(seconds: f64, speeds: &[f64]) {
+    check_energy_of(Params::default(), seconds, speeds);
+}
+
+fn check_energy_of(base: Params, seconds: f64, speeds: &[f64]) {
     for &speed_m_s in speeds {
         for strainer_on in [false, true] {
             for damping in [false, true] {
@@ -20,7 +24,7 @@ fn check_energy(seconds: f64, speeds: &[f64]) {
                     strainer_on,
                     damping,
                     record_energy: true,
-                    ..Params::default()
+                    ..base
                 };
                 let o = simulate(&p).unwrap();
                 assert!(!o.diverged, "{speed_m_s} {strainer_on} {damping}");
@@ -46,6 +50,45 @@ fn check_energy(seconds: f64, speeds: &[f64]) {
 #[test]
 fn energy_is_conserved_short() {
     check_energy(0.02, &[1.0, 30.0]);
+}
+
+/// 스틱 굽힘(등록 기준 A1)도 같은 합격선을 지킨다.
+#[test]
+fn stick_bending_energy_is_conserved_short() {
+    let base = Params {
+        stick_mass_kg: 0.01325,
+        stick_bending: true,
+        ..Params::default()
+    };
+    check_energy_of(base, 0.02, &[1.0, 30.0]);
+}
+
+#[test]
+#[ignore = "등록 기준 A1 전체(0.5 s), --release로 실행"]
+fn stick_bending_energy_is_conserved_full() {
+    let base = Params {
+        stick_mass_kg: 0.01325,
+        stick_bending: true,
+        ..Params::default()
+    };
+    check_energy_of(base, 0.5, &[1.0, 5.0, 15.0, 30.0]);
+}
+
+#[test]
+fn stick_bending_changes_the_contact_force() {
+    let a = simulate(&Params {
+        seconds: 0.02,
+        ..Params::default()
+    })
+    .unwrap();
+    let b = simulate(&Params {
+        seconds: 0.02,
+        stick_bending: true,
+        ..Params::default()
+    })
+    .unwrap();
+    assert!(a.strike_force.iter().any(|f| *f > 0.0));
+    assert!(a.strike_force != b.strike_force);
 }
 
 #[test]
