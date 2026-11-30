@@ -384,3 +384,158 @@ fn wire_extra_rejects_preload_and_unstable_grid() {
     stiff.wire_extra.bending_n_m2 = 1.0;
     assert!(simulate(&stiff).is_err());
 }
+
+fn check_air(inside: bool, outside: bool, seconds: f64, speeds: &[f64]) {
+    check_air_grid(inside, outside, None, seconds, speeds);
+}
+
+/// `coarse`는 성긴 바깥 공기(반 칸 질량 보정)의 층 수다.
+fn check_air_grid(
+    inside: bool,
+    outside: bool,
+    coarse: Option<usize>,
+    seconds: f64,
+    speeds: &[f64],
+) {
+    for &speed_m_s in speeds {
+        for strainer_on in [false, true] {
+            for damping in [false, true] {
+                let o = simulate(&Params {
+                    fs: 96_000.0,
+                    seconds,
+                    speed_m_s,
+                    strainer_on,
+                    damping,
+                    record_energy: true,
+                    air_volume: Some(ignd_core::air::AirVolume {
+                        inside,
+                        outside,
+                        margin_m: 0.04,
+                        absorbing: damping,
+                        layers: coarse,
+                        graded: false,
+                        wall_mass: coarse.is_some(),
+                    }),
+                    ..Params::default()
+                })
+                .unwrap();
+                assert!(!o.diverged);
+                let tag = format!("{inside} {outside} {speed_m_s} on={strainer_on}");
+                if damping {
+                    assert!(
+                        o.max_step_increase < MAX_STEP_INCREASE,
+                        "{tag}: {}",
+                        o.max_step_increase
+                    );
+                } else {
+                    assert!(o.energy_drift < MAX_DRIFT, "{tag}: {}", o.energy_drift);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn volume_air_energy_is_conserved_short() {
+    check_air(true, true, 0.002, &[5.0]);
+}
+
+#[test]
+#[ignore = "공기 실험의 O1 전체, --release로 실행"]
+fn volume_air_energy_is_conserved_full() {
+    for (inside, outside) in [(true, false), (false, true), (true, true)] {
+        check_air(inside, outside, 0.03, &[1.0, 15.0]);
+    }
+}
+
+fn with_air(inside: bool, outside: bool) -> Params {
+    Params {
+        fs: 96_000.0,
+        seconds: 0.004,
+        strainer_on: false,
+        air_volume: Some(ignd_core::air::AirVolume {
+            inside,
+            outside,
+            margin_m: 0.04,
+            absorbing: true,
+            layers: None,
+            graded: false,
+            wall_mass: false,
+        }),
+        ..Params::default()
+    }
+}
+
+/// 안쪽 3차원 공기는 균일 압력 공동을 대신하며(둘을 겹치지 않음) 아랫막을 실제로 움직인다.
+#[test]
+fn volume_air_replaces_the_uniform_cavity_and_couples_the_heads() {
+    let base = with_air(true, false);
+    let a = simulate(&base).unwrap();
+    let b = simulate(&Params { air: false, ..base }).unwrap();
+    assert_eq!(a.pressure, b.pressure);
+    let moved = a.resonant_volume.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let driven = a.batter_volume.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(moved > 0.05 * driven, "{moved} {driven}");
+}
+
+/// 바깥 공기를 켜면 출력이 달라진다(결합이 빠지지 않았음).
+#[test]
+fn outside_air_changes_the_response() {
+    let a = simulate(&with_air(false, true)).unwrap();
+    let b = simulate(&with_air(false, false)).unwrap();
+    assert_ne!(a.pressure, b.pressure);
+    assert!(a.resonant_volume.iter().any(|v| *v != 0.0));
+}
+
+#[test]
+fn performance_rejects_the_volume_air() {
+    use ignd_core::performance::{perform, Performance, Strike};
+    let score = Performance {
+        strikes: vec![Strike {
+            time_s: 0.0,
+            position: [0.0, 0.3],
+            speed_m_s: 5.0,
+        }],
+        ..Performance::default()
+    };
+    assert!(perform(&with_air(true, true), &score).is_err());
+}
+
+#[test]
+fn coarse_air_energy_is_conserved_short() {
+    check_air_grid(false, true, Some(4), 0.004, &[5.0]);
+}
+
+#[test]
+#[ignore = "성긴 공기의 V3 전체, --release로 실행"]
+fn coarse_air_energy_is_conserved_full() {
+    for layers in [4, 6, 8] {
+        check_air_grid(false, true, Some(layers), 0.03, &[1.0, 15.0]);
+    }
+}
+
+#[test]
+fn coarse_air_rejects_an_unstable_grid() {
+    let mut p = with_air(false, true);
+    if let Some(a) = &mut p.air_volume {
+        a.layers = Some(1);
+    }
+    assert!(simulate(&p).is_err());
+    if let Some(a) = &mut p.air_volume {
+        a.layers = Some(4);
+        a.graded = true;
+    }
+    assert!(simulate(&Params { fs: 22_050.0, ..p }).is_err());
+}
+
+#[test]
+fn wall_mass_rejects_tension_modulation() {
+    let mut p = with_air(false, true);
+    if let Some(a) = &mut p.air_volume {
+        a.layers = Some(4);
+        a.wall_mass = true;
+    }
+    assert!(simulate(&p).is_ok());
+    p.tension_modulation = 1.0e5;
+    assert!(simulate(&p).is_err());
+}

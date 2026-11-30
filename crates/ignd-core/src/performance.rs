@@ -146,9 +146,10 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         || p.tension_headroom != 1.0
         || p.wire_extra != crate::snare::WireExtra::default()
         || p.record_wires
+        || p.air_volume.is_some()
     {
         return Err(
-            "실험 옵션(스틱 굽힘, 장력 변조, 와이어 추가 물성·기록)은 연주에서 지원하지 않습니다"
+            "실험 옵션(스틱 굽힘, 장력 변조, 와이어 추가 물성·기록, 3차원 공기)은 연주에서 지원하지 않습니다"
                 .into(),
         );
     }

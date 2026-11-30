@@ -2,6 +2,7 @@
 //!
 //! 좌표: 아래쪽이 +. 윗막이 +로 내려가면 공동 부피가 줄고(압력 상승), 아랫막이 +로 내려가면 는다.
 //! 공기는 p = K·ΔV, K = ρc²/V0, ΔV = ∫u_b dS - ∫u_r dS로 선형이고, 도약 격자에서 정확히 보존된다.
+use crate::air::{touching_cells, wall_mass, Air, AirVolume, Geometry, HEAD_HEADROOM};
 use crate::collision::Law;
 use crate::contact::{CONTACT_STIFFNESS, STICK_EFFECTIVE_MASS_KG, TIP_CONTACT_RADIUS_M};
 use crate::math::{sqrt, PI};
@@ -122,6 +123,8 @@ pub struct Params {
     pub wire_extra: WireExtra,
     /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
     pub record_wires: bool,
+    /// 3차원 공기(실험용). 안쪽을 켜면 균일 압력 공동을 대신한다.
+    pub air_volume: Option<AirVolume>,
     pub damping: bool,
     pub record_energy: bool,
 }
@@ -162,6 +165,7 @@ impl Default for Params {
             wire_tension_spread: 0.0,
             wire_extra: WireExtra::default(),
             record_wires: false,
+            air_volume: None,
             damping: true,
             record_energy: false,
         }
@@ -310,8 +314,32 @@ impl Membrane {
         }
     }
 
+    /// 격자를 그대로 두고 면밀도를 `extra` [kg/m²] 늘린다.
+    fn add_mass(&mut self, extra: f64) {
+        let ratio = 1.0 + extra * self.h * self.h / self.cell;
+        self.cell *= ratio;
+        self.lam /= ratio;
+        self.dam /= ratio;
+        self.gain /= ratio;
+    }
+
     pub(crate) fn nodes(&self) -> usize {
         self.spans.iter().map(|(a, b)| b - a).sum()
+    }
+
+    /// 모든 노드의 (번호, x, y). 중심이 원점이다.
+    fn positions(&self) -> Vec<(usize, f64, f64)> {
+        let mut out = Vec::with_capacity(self.nodes());
+        for (j, (s, e)) in self.spans.iter().enumerate() {
+            for i in *s..*e {
+                out.push((
+                    j * self.n + i,
+                    (i as f64 - self.half as f64) * self.h,
+                    (j as f64 - self.half as f64) * self.h,
+                ));
+            }
+        }
+        out
     }
 
     /// 축상 거리 z에서 각 노드까지의 지연을 3차 라그랑주 4탭으로 나눈 고리.
@@ -603,8 +631,30 @@ pub fn simulate_forced(p: &Params, force: &[f64]) -> Result<Output, String> {
 fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output, String> {
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
-    let mut batter = Membrane::new(&p.batter, p.radius_m, k, p.damping, p.tension_headroom);
-    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, 1.0);
+    let room = if p.air_volume.is_some() {
+        HEAD_HEADROOM
+    } else {
+        1.0
+    };
+    let mut batter = Membrane::new(
+        &p.batter,
+        p.radius_m,
+        k,
+        p.damping,
+        p.tension_headroom * room,
+    );
+    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, room);
+    let mut extra_mass = 0.0;
+    if let Some(cfg) = p.air_volume {
+        extra_mass = wall_mass(&cfg, p.depth_m, k)?;
+        if extra_mass != 0.0 && p.tension_modulation != 0.0 {
+            return Err("공기 질량 보정과 장력 변조는 함께 쓸 수 없습니다".into());
+        }
+        if extra_mass != 0.0 {
+            batter.add_mass(extra_mass);
+            resonant.add_mass(extra_mass);
+        }
+    }
     batter.build_rings(DRY_DISTANCE_M, -1.0, k);
     resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k);
     let probe_taps: Vec<(Vec<Ring>, Vec<Ring>)> = probes
@@ -617,8 +667,8 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         })
         .collect();
     let b1 = if p.damping { DAMPING_B1 } else { 0.0 };
-    let c2b = p.batter.tension_n_per_m / p.batter.area_density_kg_m2;
-    let c2r = p.resonant.tension_n_per_m / p.resonant.area_density_kg_m2;
+    let c2b = p.batter.tension_n_per_m / (p.batter.area_density_kg_m2 + extra_mass);
+    let c2r = p.resonant.tension_n_per_m / (p.resonant.area_density_kg_m2 + extra_mass);
 
     // 와이어: 아랫막 격자의 한 행에 한 줄
     let w = &p.wire;
@@ -846,7 +896,38 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
     for a in mode_a.iter().take(mode_count) {
         tip_gain += gq * a;
     }
-    let air = if p.air { air_stiffness(p) } else { 0.0 };
+    let uniform = p.air && !p.air_volume.is_some_and(|a| a.inside);
+    let air = if uniform { air_stiffness(p) } else { 0.0 };
+    let mut volume_air = match p.air_volume {
+        Some(cfg) if cfg.inside || cfg.outside => {
+            // 막에 붙는 공기 한 층(켜진 쪽마다)의 강성이 막의 안정 여유를 넘으면 안 된다.
+            let (inner, outer) = touching_cells(&cfg, p.depth_m, k)?;
+            let mut inverse = 0.0;
+            if cfg.inside {
+                inverse += 1.0 / inner;
+            }
+            if cfg.outside {
+                inverse += 1.0 / outer;
+            }
+            let layer = AIR_DENSITY * SOUND_SPEED * SOUND_SPEED * k * k * inverse / 4.0;
+            let light = p
+                .batter
+                .area_density_kg_m2
+                .min(p.resonant.area_density_kg_m2);
+            if layer / light > HEAD_HEADROOM - 1.0 {
+                return Err("막이 가벼워 3차원 공기와 안정하게 결합할 수 없습니다".into());
+            }
+            let (bn, rn) = (batter.positions(), resonant.positions());
+            let g = Geometry {
+                radius: p.radius_m,
+                depth: p.depth_m,
+                batter: (&bn, batter.h * batter.h),
+                resonant: (&rn, resonant.h * resonant.h),
+            };
+            Some(Air::new(cfg, &g, k, p.record_energy)?)
+        }
+        _ => None,
+    };
     let scale = 0.5 * mass * p.speed_m_s * p.speed_m_s;
 
     let mut out = Output {
@@ -872,6 +953,10 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         if air != 0.0 {
             batter.push_uniform(-pressure * batter.h * batter.h);
             resonant.push_uniform(pressure * resonant.h * resonant.h);
+        }
+        if let Some(a) = &volume_air {
+            let (bg, rg) = (batter.gain, resonant.gain);
+            a.push((&mut batter.un, bg), (&mut resonant.un, rg));
         }
         for (t, lam) in wlam.iter().enumerate() {
             let r = t * stride;
@@ -982,6 +1067,9 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
             }
         }
 
+        if let Some(a) = &mut volume_air {
+            a.advance((&batter.u, &batter.un), (&resonant.u, &resonant.un));
+        }
         out.wire_force.push(wire_total);
         if p.record_wires {
             let mut e = 0.0;
@@ -1018,6 +1106,9 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                         * (law_w.potential(resonant.un[node] - wx[i] + preload[t])
                             + law_w.potential(resonant.u[node] - ww[i] + preload[t]));
                 }
+            }
+            if let Some(a) = &volume_air {
+                e += a.energy();
             }
             let v = (xn - x) / k;
             let (mut tip_new, mut tip_now) = (xn, x);

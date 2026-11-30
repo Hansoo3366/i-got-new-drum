@@ -1,0 +1,12 @@
+{
+ "1": "model A3_off",
+ "2": "control steady white noise",
+ "3": "model A0_on",
+ "4": "model A0_off",
+ "5": "duplicate of real 28-Snare.wav ch5",
+ "6": "real 22-Snare.wav ch9",
+ "7": "real 28-Snare.wav ch5",
+ "8": "model A3_on",
+ "9": "control decaying 440 Hz sine",
+ "10": "real 17-Snare.wav ch8"
+}
