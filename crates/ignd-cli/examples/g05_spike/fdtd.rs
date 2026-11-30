@@ -51,11 +51,23 @@ pub fn run(case: &Case) -> Outcome {
         0
     };
     let wn = if case.wire { 2 * reach - 1 } else { 0 };
-    let wire_row = half;
+    let strands = if case.wire { case.wires } else { 0 };
+    let stride = wn + 2;
+    // 와이어 한 줄이 막 격자의 한 행에 놓인다. 1줄이면 가운데 행이다.
+    let wire_row = |t: usize| half + t - strands / 2;
     let wire_col = |i: usize| half + 1 + i - reach;
-    let (mut wp, mut w, mut wx) = (vec![0.0; wn + 2], vec![0.0; wn + 2], vec![0.0; wn + 2]);
+    let (mut wp, mut w, mut wx) = (
+        vec![0.0; stride * strands],
+        vec![0.0; stride * strands],
+        vec![0.0; stride * strands],
+    );
     let wcell = WIRE_DENSITY * h;
     let wlam = WIRE_TENSION / WIRE_DENSITY * k * k / (h * h);
+    // 와이어 격자의 CFL 조건(현의 파속 ≤ h/k). 넘으면 발산하므로 계산 전에 막는다.
+    assert!(
+        wlam <= 1.0,
+        "와이어 CFL 위반: 현의 파속이 h/k를 넘습니다 (λ² = {wlam})"
+    );
 
     // 스틱 팁 원판을 격자에 나눠 싣는다. 칸마다 부분 표본 16×16의 원판 안 비율이 가중치다.
     let tip = TIP_CONTACT_RADIUS_M / h;
@@ -80,6 +92,12 @@ pub fn run(case: &Case) -> Outcome {
             if hit > 0 {
                 disc.push((j * n + i, f64::from(hit)));
             }
+        }
+    }
+    // 스틱과 와이어가 같은 노드를 누르면 노드마다 독립인 스칼라 풀이가 성립하지 않는다.
+    for (p, _) in &disc {
+        for t in 0..strands {
+            assert_ne!(p / n, wire_row(t), "스틱 원판이 와이어 행과 겹칩니다");
         }
     }
     let mut total = 0.0;
@@ -113,7 +131,7 @@ pub fn run(case: &Case) -> Outcome {
 
     let mut out = Outcome {
         nodes,
-        contact_points: wn,
+        contact_points: wn * strands,
         ..Default::default()
     };
     let mut meter = EnergyMeter::new(case.speed);
@@ -146,9 +164,12 @@ pub fn run(case: &Case) -> Outcome {
                 o[i] = a * (2.0 * uc[i] - (1.0 - b0 * k) * pc[i] + lam * lu + dam * (lu - lp));
             }
         }
-        for i in 1..=wn {
-            let lw = w[i - 1] + w[i + 1] - 2.0 * w[i];
-            wx[i] = (2.0 * w[i] - (1.0 - wire_b * k) * wp[i] + wlam * lw) / (1.0 + wire_b * k);
+        for t in 0..strands {
+            let r = t * stride;
+            for i in r + 1..=r + wn {
+                let lw = w[i - 1] + w[i + 1] - 2.0 * w[i];
+                wx[i] = (2.0 * w[i] - (1.0 - wire_b * k) * wp[i] + wlam * lw) / (1.0 + wire_b * k);
+            }
         }
         // 스틱
         let x_free = 2.0 * x - xp;
@@ -160,16 +181,21 @@ pub fn run(case: &Case) -> Outcome {
         }
         let xn = x_free - gs * fs;
         // 와이어 노드마다 독립된 스칼라 충돌
-        for i in 1..=wn {
-            let node = wire_row * n + wire_col(i - 1);
-            let ep = up[node] - wp[i];
-            let s = un[node] - wx[i] - ep;
-            let f = law_w.solve(ep, s, gm + gw);
-            if f != 0.0 {
-                un[node] -= gm * f;
-                wx[i] += gw * f;
-                out.wire_contacts += 1;
-                out.peak_wire_force = out.peak_wire_force.max(f);
+        for t in 0..strands {
+            let r = t * stride;
+            let row = wire_row(t) * n;
+            for c in 1..=wn {
+                let i = r + c;
+                let node = row + wire_col(c - 1);
+                let ep = up[node] - wp[i];
+                let s = un[node] - wx[i] - ep;
+                let f = law_w.solve(ep, s, gm + gw);
+                if f != 0.0 {
+                    un[node] -= gm * f;
+                    wx[i] += gw * f;
+                    out.wire_contacts += 1;
+                    out.peak_wire_force = out.peak_wire_force.max(f);
+                }
             }
         }
 
@@ -188,12 +214,16 @@ pub fn run(case: &Case) -> Outcome {
                 }
             }
             let mut e = cell * (kin + pot + cor);
-            for i in 1..=wn {
-                let v = (wx[i] - w[i]) / k;
-                let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
-                e += wcell * (0.5 * v * v) + 0.5 * WIRE_TENSION / h * w[i] * lap;
-                let node = wire_row * n + wire_col(i - 1);
-                e += 0.5 * (law_w.potential(un[node] - wx[i]) + law_w.potential(u[node] - w[i]));
+            for t in 0..strands {
+                for c in 1..=wn {
+                    let i = t * stride + c;
+                    let v = (wx[i] - w[i]) / k;
+                    let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
+                    e += wcell * (0.5 * v * v) + 0.5 * WIRE_TENSION / h * w[i] * lap;
+                    let node = wire_row(t) * n + wire_col(c - 1);
+                    e +=
+                        0.5 * (law_w.potential(un[node] - wx[i]) + law_w.potential(u[node] - w[i]));
+                }
             }
             let v = (xn - x) / k;
             e += 0.5 * mass * v * v

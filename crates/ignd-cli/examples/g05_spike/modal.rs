@@ -83,6 +83,9 @@ pub struct Setup {
 
 /// 접촉점 0은 스틱, 1..는 와이어.
 pub fn run(case: &Case, setup: &Setup) -> Result<Outcome, String> {
+    if case.wires != 1 {
+        return Err("모달 후보는 와이어 1줄만 지원합니다".into());
+    }
     let ins = instrument();
     let dt = 1.0 / case.fs;
     let wires = if case.wire { setup.wire_points } else { 0 };

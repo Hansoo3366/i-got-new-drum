@@ -22,6 +22,8 @@ pub struct Case {
     pub wire_stiffness_scale: f64,
     pub damping: bool,
     pub wire: bool,
+    /// FDTD 전용. 와이어 줄 수(모달은 1줄만 지원)
+    pub wires: usize,
     pub record_energy: bool,
 }
 
@@ -34,6 +36,7 @@ impl Case {
             wire_stiffness_scale: 1.0,
             damping: true,
             wire: true,
+            wires: 1,
             record_energy: false,
         }
     }
@@ -77,44 +80,71 @@ impl Law {
             self.0 * e * sqrt(e)
         }
     }
-    /// 이산 기울기 (V(e+s) - V(e))/s
-    pub fn mean_force(self, e: f64, s: f64) -> f64 {
-        if s == 0.0 || s.abs() <= 1e-9 * e.abs() {
-            self.force(e + 0.5 * s)
+    /// 이산 기울기 F = (V(b) - V(a))/(b - a)와 dF/db. V = 0.4k·x^2.5에서 y = √x로 두면
+    /// F = 0.4k·(y_b⁴+y_b³y_a+y_b²y_a²+y_b·y_a³+y_a⁴)/(y_a+y_b)라서 뺄셈 소거가 없다.
+    fn secant(self, a: f64, b: f64, ya: f64) -> (f64, f64) {
+        let c = 0.4 * self.0;
+        if a > 0.0 && b > 0.0 {
+            let yb = sqrt(b);
+            let p = (((yb + ya) * yb + ya * ya) * yb + ya * ya * ya) * yb + ya * ya * ya * ya;
+            let dp = ((4.0 * yb + 3.0 * ya) * yb + 2.0 * ya * ya) * yb + ya * ya * ya;
+            let q = ya + yb;
+            (c * p / q, c * (dp * q - p) / (q * q) / (2.0 * yb))
+        } else if b > 0.0 {
+            // a ≤ 0: V(a) = 0
+            let f = c * b * b * sqrt(b) / (b - a);
+            (f, (self.force(b) - f) / (b - a))
+        } else if a > 0.0 {
+            // b ≤ 0: V(b) = 0
+            let f = c * a * a * ya / (a - b);
+            (f, f / (a - b))
         } else {
-            (self.potential(e + s) - self.potential(e)) / s
+            (0.0, 0.0)
         }
     }
+
     /// s = s_free - g·F(s)의 해를 힘으로 돌려준다. F가 비감소라 해는 하나다.
+    /// s_free에서 시작하는 뉴턴이며, 구간을 벗어나면 이분한다.
     pub fn solve(self, e: f64, s_free: f64, g: f64) -> f64 {
-        let f_hi = self.mean_force(e, s_free);
+        if e <= 0.0 && e + s_free <= 0.0 {
+            return 0.0;
+        }
+        let ya = if e > 0.0 { sqrt(e) } else { 0.0 };
+        let (f_hi, mut slope) = self.secant(e, e + s_free, ya);
         if f_hi <= 0.0 {
             return 0.0;
         }
         let (mut lo, mut hi) = (s_free - g * f_hi, s_free);
-        let mut s = hi;
-        for _ in 0..200 {
-            let r = s - s_free + g * self.mean_force(e, s);
+        let mut s = s_free;
+        let mut f = f_hi;
+        // s의 반올림 잡음보다 작은 걸음은 의미가 없다.
+        let tol = 4.0 * f64::EPSILON * (s_free.abs() + e.abs());
+        for _ in 0..100 {
+            let r = s - s_free + g * f;
             if r > 0.0 {
                 hi = s;
             } else {
                 lo = s;
             }
-            // 할선 대신 접선으로 뉴턴 한 걸음, 구간을 벗어나면 이분.
-            let d = 1e-7 * (s.abs() + e.abs()) + 1e-300;
-            let slope = (self.mean_force(e, s + d) - self.mean_force(e, s)) / d;
             let newton = s - r / (1.0 + g * slope.max(0.0));
+            // 수렴했으면 멈춘다. 구간 끝에 걸린 채 이분하면 해에서 튕겨 나갔다 되돌아온다.
+            if (newton - s).abs() <= tol {
+                (f, _) = self.secant(e, e + newton.clamp(lo, hi), ya);
+                break;
+            }
             let next = if newton > lo && newton < hi {
                 newton
             } else {
                 0.5 * (lo + hi)
             };
-            if next == s || (next - s).abs() <= 1e-16 * s_free.abs() {
+            let step = (next - s).abs();
+            s = next;
+            (f, slope) = self.secant(e, e + s, ya);
+            if step <= tol {
                 break;
             }
-            s = next;
         }
-        (s_free - s) / g
+        f
     }
 }
 

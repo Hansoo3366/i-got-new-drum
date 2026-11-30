@@ -231,6 +231,69 @@ fn threaded() {
     }
 }
 
+/// G1 첫 작업(experiments/log.md): 20줄, 48 kHz, 9타를 스레드 9개로. 합격선 2 s.
+const G1_REPEATS: usize = 5;
+
+fn g1_case() -> Case {
+    Case {
+        wires: 20,
+        fs: 48_000.0,
+        ..Case::base()
+    }
+}
+
+/// 9타를 스레드 하나에 하나씩 돌린 벽시계 시간과 와이어 접촉 수
+fn nine_hits_threaded(case: Case) -> (f64, usize, Outcome) {
+    let t = Instant::now();
+    let outs: Vec<Outcome> = std::thread::scope(|scope| {
+        let hs: Vec<_> = (0..9)
+            .map(|hit| {
+                scope.spawn(move || {
+                    fdtd::run(&Case {
+                        speed: 1.0 + f64::from(hit),
+                        ..case
+                    })
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("thread")).collect()
+    });
+    let secs = t.elapsed().as_secs_f64();
+    let contacts = outs.iter().map(|o| o.wire_contacts).sum();
+    (secs, contacts, outs.into_iter().next().expect("9타"))
+}
+
+fn g1_first_task() {
+    println!("## G1 첫 작업: 와이어 20줄, 48 kHz, 9스레드, 9타 x 0.5 s (합격선 2 s)");
+    let mut all = true;
+    for r in 1..=G1_REPEATS {
+        let (secs, contacts, o) = nine_hits_threaded(g1_case());
+        all &= secs <= 2.0;
+        println!(
+            "{r}회 | {secs:.2} s | 막 노드 {} | 접촉점 {} | 접촉 {contacts} | {}",
+            o.nodes,
+            o.contact_points,
+            if secs <= 2.0 {
+                "2 s 이내"
+            } else {
+                "2 s 초과"
+            }
+        );
+    }
+    let t = Instant::now();
+    for hit in 0..9 {
+        fdtd::run(&Case {
+            speed: 1.0 + f64::from(hit),
+            ..g1_case()
+        });
+    }
+    println!(
+        "단일 스레드 9타 합계(참고) {:.2} s",
+        t.elapsed().as_secs_f64()
+    );
+    println!("속도 판정: {}", if all { "합격" } else { "불합격" });
+}
+
 /// 와이어 없이 두 솔버를 격자·차단 주파수로 정제하며 서로 맞는지 본다.
 fn cross() {
     println!("## 교차 검증 (와이어 없음, 5 m/s)");
@@ -277,6 +340,10 @@ fn wire_cost() {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--g1-wires20") {
+        g1_first_task();
+        return;
+    }
     if std::env::args().any(|a| a == "--wirecost") {
         wire_cost();
         return;
@@ -333,6 +400,56 @@ mod tests {
         Box::new(fdtd::run)
     }
 
+    /// 접촉 풀이를 60자리 십진 연산으로 구한 참값과 대조한다 (강성, 유연도, e, s_free, 힘).
+    #[test]
+    fn solve_matches_high_precision_reference() {
+        let refs: &[(f64, f64, f64, f64, f64)] = &[
+            (100000000.0, 3e-05, -0.0001, 0.0003, 4.960315904657541),
+            (100000000.0, 3e-05, 0.0, 1e-06, 0.015565972471895307),
+            (100000000.0, 3e-05, 0.0, 0.0003, 8.786475490086048),
+            (100000000.0, 3e-05, 1e-08, 1e-06, 0.015883598222550425),
+            (100000000.0, 3e-05, 1e-08, 0.0003, 8.786984251653882),
+            (100000000.0, 3e-05, 1e-08, -2e-05, 1.9999999400000037e-08),
+            (100000000.0, 3e-05, 3e-05, 1e-06, 2.580442879178159),
+            (100000000.0, 3e-05, 3e-05, 0.0003, 10.529374285672791),
+            (100000000.0, 3e-05, 3e-05, -2e-05, 2.2519677712138924),
+            (100000000.0, 3e-05, 0.001, 1e-06, 205.35468655912635),
+            (100000000.0, 3e-05, 0.001, 0.0003, 210.39888542925056),
+            (100000000.0, 3e-05, 0.001, -2e-05, 205.00495643915283),
+            (1000000.0, 3e-05, -0.0001, 0.0003, 0.6283668629048009),
+            (1000000.0, 3e-05, 0.0, 1e-06, 0.0003929478253599041),
+            (1000000.0, 3e-05, 0.0, 0.0003, 1.6001169699275797),
+            (1000000.0, 3e-05, 1e-08, 1e-06, 0.0004027827901243181),
+            (1000000.0, 3e-05, 1e-08, 0.0003, 1.6002404379303117),
+            (1000000.0, 3e-05, 1e-08, -2e-05, 1.9999999994e-10),
+            (1000000.0, 3e-05, 3e-05, 1e-06, 0.15019926478418377),
+            (1000000.0, 3e-05, 3e-05, 0.0003, 1.9909907272890923),
+            (1000000.0, 3e-05, 3e-05, -2e-05, 0.08477348419188133),
+            (1000000.0, 3e-05, 0.001, 1e-06, 19.333820215635434),
+            (1000000.0, 3e-05, 0.001, 0.0003, 23.004829005773203),
+            (1000000.0, 3e-05, 0.001, -2e-05, 19.08484621976791),
+            (100000000.0, 1e-06, -0.0001, 0.0003, 46.22151226491507),
+            (100000000.0, 1e-06, 0.0, 1e-06, 0.03775615037857184),
+            (100000000.0, 1e-06, 0.0, 0.0003, 107.13617740517213),
+            (100000000.0, 1e-06, 1e-08, 1e-06, 0.038688972404598496),
+            (100000000.0, 1e-06, 1e-08, 0.0003, 107.14375294049847),
+            (100000000.0, 1e-06, 1e-08, -2e-05, 1.999999998e-08),
+            (100000000.0, 1e-06, 3e-05, 1e-06, 12.15000398268122),
+            (100000000.0, 1e-06, 3e-05, 0.0003, 131.02966751960244),
+            (100000000.0, 1e-06, 3e-05, -2e-05, 7.2240107122154065),
+            (100000000.0, 1e-06, 0.001, 1e-06, 1125.182761523156),
+            (100000000.0, 1e-06, 0.001, 0.0003, 1284.6250428687897),
+            (100000000.0, 1e-06, 0.001, -2e-05, 1114.7271064873255),
+        ];
+        for &(k, g, e, s_free, want) in refs {
+            let got = common::Law(k).solve(e, s_free, g);
+            assert!(
+                (got - want).abs() <= 1e-12 * want,
+                "k={k} g={g} e={e} s_free={s_free}: {got} vs {want}"
+            );
+        }
+    }
+
     #[test]
     fn implicit_modal_is_stable() {
         assert_all_pass(
@@ -373,7 +490,20 @@ mod tests {
         );
     }
 
-    /// 후보 1의 탈락 기록: 8건 모두 불합격이고 그중 6건이 발산한다.
+    #[test]
+    #[ignore = "G1 첫 작업의 20줄·48 kHz 안정성 판정, --release로 실행"]
+    fn judge_0_5s_fdtd_20_wires_48k() {
+        let run: Runner = Box::new(|c| {
+            fdtd::run(&Case {
+                wires: 20,
+                fs: 48_000.0,
+                ..*c
+            })
+        });
+        assert_all_pass(&run, &SPEEDS, JUDGE_SECONDS);
+    }
+
+    /// 후보 1의 탈락 기록: 8건 모두 불합격이다.
     #[test]
     #[ignore = "사전 등록한 0.5 s 전체 판정, --release로 실행"]
     fn judge_0_5s_delayed_force_fails_as_recorded() {
@@ -382,7 +512,12 @@ mod tests {
             &SPEEDS,
             JUDGE_SECONDS,
         );
-        assert_eq!(verdicts.iter().filter(|v| v.passes()).count(), 0);
-        assert_eq!(verdicts.iter().filter(|v| v.diverged()).count(), 6);
+        // 발산 개수(처음 6건, 풀이를 바꾼 뒤 7건)는 반올림에 민감해 고정하지 않는다.
+        // 무너지지 않아야 하는 것은 "8건 모두 불합격, 강성 ×100은 모두 발산"이다.
+        assert_eq!(verdicts.len(), 8);
+        for v in &verdicts {
+            assert!(!v.passes(), "{}", v.label);
+            assert!(v.diverged() || !v.label.ends_with("x100"), "{}", v.label);
+        }
     }
 }
