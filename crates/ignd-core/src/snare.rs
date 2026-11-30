@@ -125,6 +125,8 @@ pub struct Output {
     pub resonant_volume: Vec<f64>,
     /// 스틱–윗막 접촉력 [N]
     pub strike_force: Vec<f64>,
+    /// 와이어 20줄의 접촉력 합 [N]
+    pub wire_force: Vec<f64>,
     pub energy_drift: f64,
     pub max_step_increase: f64,
     pub diverged: bool,
@@ -698,6 +700,7 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
         }
         out.strike_force.push(fs);
         // 와이어(아랫막): 노드마다 독립인 스칼라 식
+        let mut wire_total = 0.0;
         for t in 0..strands {
             let r = t * stride;
             let row = row_of(t) * n;
@@ -710,12 +713,14 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
                 if f != 0.0 {
                     resonant.un[node] -= resonant.gain * f;
                     wx[i] += gw * f;
+                    wire_total += f;
                     out.wire_contacts += 1;
                     out.peak_wire_force = out.peak_wire_force.max(f);
                 }
             }
         }
 
+        out.wire_force.push(wire_total);
         if p.record_energy {
             let mut e = batter.kinetic_and_potential(c2b, b1, k)
                 + resonant.kinetic_and_potential(c2r, b1, k);
