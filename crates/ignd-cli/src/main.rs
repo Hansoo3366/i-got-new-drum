@@ -3,19 +3,25 @@
 
 use ignd_core::analysis::diagnose;
 use ignd_core::render::{approximations, render, SolverConfig, FULL_SCALE_PA};
+use ignd_core::snare_render::render_snare;
+use ignd_core::snare_spec::{self, SnareSpec};
 use ignd_core::spec::{Spec, SAMPLE_RATE_HZ};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "사용법:\n  ignd render <spec.json> -o <out.wav>\n  ignd diagnose <in.wav>";
+const USAGE: &str =
+    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav>";
 const PCM24_MAX: f64 = 8_388_607.0;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["render", spec, "-o", out] => cmd_render(Path::new(spec), Path::new(out)),
+        ["render", spec, "-o", out] => cmd_render(Path::new(spec), Path::new(out), false),
+        ["render", spec, "-o", out, "--unhinged"] => {
+            cmd_render(Path::new(spec), Path::new(out), true)
+        }
         ["diagnose", wav] => cmd_diagnose(Path::new(wav)),
         _ => Err(USAGE.into()),
     };
@@ -28,21 +34,65 @@ fn main() -> ExitCode {
     }
 }
 
-fn cmd_render(spec_path: &Path, out: &Path) -> Result<(), String> {
+fn cmd_render(spec_path: &Path, out: &Path, unhinged: bool) -> Result<(), String> {
     let text =
         std::fs::read_to_string(spec_path).map_err(|e| format!("{}: {e}", spec_path.display()))?;
-    let spec = Spec::from_json(&text)?;
-    let cfg = SolverConfig::default();
-    let rendered = render(&spec, &cfg)?;
+    match instrument_type(&text)?.as_str() {
+        "membrane.snare" => render_snare_spec(&text, out, unhinged),
+        _ if unhinged => Err("--unhinged는 membrane.snare에서만 지원합니다".into()),
+        _ => render_single(&text, out),
+    }
+}
 
+/// 악기 종류만 먼저 읽는다. 나머지는 해당 명세가 엄격하게 검사한다.
+fn instrument_type(text: &str) -> Result<String, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("spec 파싱 실패: {e}"))?;
+    v["instrument"]["type"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "spec 파싱 실패: instrument.type이 없습니다".into())
+}
+
+fn render_snare_spec(text: &str, out: &Path, unhinged: bool) -> Result<(), String> {
+    let spec = SnareSpec::from_json(text, unhinged)?;
+    let r = render_snare(&spec)?;
+    write_wav(&r.pressure_pa, r.stats.peak_pressure_pa, out)?;
+    let manifest = json!({
+        "engine": { "name": "ignd", "version": env!("CARGO_PKG_VERSION"), "gate": "G1" },
+        "environment": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
+        "spec": spec,
+        "initial_state": "정지(예압이 있으면 정적 평형)",
+        "seed": null,
+        "output": {
+            "signal": "dry: 자유 음장, 배터 헤드 중심 축상 1 m 음압(윗막 + 아랫막)",
+            "sample_rate_hz": SAMPLE_RATE_HZ,
+            "bits_per_sample": 24,
+            "full_scale_pa": FULL_SCALE_PA,
+        },
+        "stats": r.stats,
+        "approximations": snare_spec::approximations(&spec),
+        "not_implemented": snare_spec::NOT_IMPLEMENTED,
+    });
+    write_manifest(&manifest, out)?;
+    for g in &r.stats.switch_guard {
+        if !g.passed {
+            eprintln!(
+                "경고: {} s의 스트레이너 전환이 클릭 Guard를 통과하지 못했습니다(점프 {:.2}배, DC {:.3})",
+                g.time_s, g.jump_ratio, g.dc_ratio
+            );
+        }
+    }
+    Ok(())
+}
+
+fn write_wav(pressure: &[f64], peak: f64, out: &Path) -> Result<(), String> {
     // 클리핑된 파일을 조용히 남기지 않는다.
-    if rendered.stats.peak_pressure_pa > FULL_SCALE_PA {
+    if peak > FULL_SCALE_PA {
         return Err(format!(
-            "음압 피크 {} Pa가 풀스케일 {FULL_SCALE_PA} Pa를 넘어 WAV로 쓸 수 없습니다",
-            rendered.stats.peak_pressure_pa
+            "음압 피크 {peak} Pa가 풀스케일 {FULL_SCALE_PA} Pa를 넘어 WAV로 쓸 수 없습니다"
         ));
     }
-
     let wav_spec = hound::WavSpec {
         channels: 1,
         sample_rate: SAMPLE_RATE_HZ,
@@ -53,14 +103,26 @@ fn cmd_render(spec_path: &Path, out: &Path) -> Result<(), String> {
     let mut bytes = Vec::new();
     let mut writer =
         hound::WavWriter::new(std::io::Cursor::new(&mut bytes), wav_spec).map_err(wav_err)?;
-    for p in &rendered.pressure_pa {
+    for p in pressure {
         let sample = (p / FULL_SCALE_PA * PCM24_MAX).round() as i32;
         writer.write_sample(sample).map_err(wav_err)?;
     }
     writer.finalize().map_err(wav_err)?;
     set_mono_channel_mask(&mut bytes)?;
-    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))
+}
 
+fn write_manifest(manifest: &serde_json::Value, out: &Path) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(manifest).map_err(|e| e.to_string())? + "\n";
+    let path = manifest_path(out);
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn render_single(text: &str, out: &Path) -> Result<(), String> {
+    let spec = Spec::from_json(text)?;
+    let cfg = SolverConfig::default();
+    let rendered = render(&spec, &cfg)?;
+    write_wav(&rendered.pressure_pa, rendered.stats.peak_pressure_pa, out)?;
     let manifest = json!({
         "engine": { "name": "ignd", "version": env!("CARGO_PKG_VERSION"), "gate": "G0" },
         "environment": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
@@ -81,9 +143,7 @@ fn cmd_render(spec_path: &Path, out: &Path) -> Result<(), String> {
             "쉘·후프", "연타(여러 타격)", "공간·마이크",
         ],
     });
-    let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
-    let path = manifest_path(out);
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    write_manifest(&manifest, out)
 }
 
 /// hound는 24-bit 모노의 채널 마스크를 1(왼쪽 전면)로 쓴다. 재생기가 왼쪽에만 내보낼 수

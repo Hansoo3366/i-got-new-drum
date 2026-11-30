@@ -1,0 +1,30 @@
+{
+  "schema_version": "0.2-g1",
+  "mode": "realistic",
+  "instrument": {
+    "id": "snare-14x5.5",
+    "type": "membrane.snare",
+    "diameter_m": 0.3556,
+    "depth_m": 0.1397,
+    "batter": { "tension_n_per_m": 3000.0, "area_density_kg_m2": 0.353 },
+    "resonant": { "tension_n_per_m": 3000.0, "area_density_kg_m2": 0.106 },
+    "strainer": {
+      "engaged": true,
+      "wire_count": 20,
+      "wire_tension_n": 5.0,
+      "wire_density_kg_m": 0.003,
+      "wire_length_m": 0.33,
+      "preload_m": 0.0
+    }
+  },
+  "performance": [
+    { "time_s": 0.1, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 },
+    { "time_s": 0.45, "type": "strike", "position_normalized": [0.1, 0.2], "speed_m_s": 1.0 },
+    { "time_s": 0.7, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 8.0 },
+    { "time_s": 0.9, "type": "set_strainer", "engaged": false },
+    { "time_s": 1.2, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 },
+    { "time_s": 1.6, "type": "set_strainer", "engaged": true },
+    { "time_s": 1.95, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 }
+  ],
+  "render": { "sample_rate_hz": 48000, "duration_s": 2.5, "quality": "production" }
+}

@@ -139,6 +139,8 @@ pub struct Output {
     pub energy_drift: f64,
     pub max_step_increase: f64,
     pub diverged: bool,
+    /// 스트레이너 레버가 한 일 [J] (연주 시뮬레이션에서만)
+    pub lever_work_j: f64,
     /// 장력 변조가 격자 여유를 넘거나 음의 장력이 나온 스텝 수(0이 아니면 결과를 믿지 말 것)
     pub tension_overrun: usize,
     pub peak_tension_ratio: f64,
@@ -149,7 +151,7 @@ pub struct Output {
     pub contact_points: usize,
 }
 
-struct Ring {
+pub(crate) struct Ring {
     /// 시작 지연 이후 4탭의 계수(음압 기여)
     delay: usize,
     taps: [f64; 4],
@@ -178,33 +180,33 @@ impl Ring {
     }
 }
 
-struct Membrane {
-    n: usize,
-    half: usize,
-    h: f64,
-    spans: Vec<(usize, usize)>,
-    u: Vec<f64>,
-    up: Vec<f64>,
-    un: Vec<f64>,
-    cell: f64,
-    a: f64,
-    b0k: f64,
-    lam: f64,
-    dam: f64,
+pub(crate) struct Membrane {
+    pub(crate) n: usize,
+    pub(crate) half: usize,
+    pub(crate) h: f64,
+    pub(crate) spans: Vec<(usize, usize)>,
+    pub(crate) u: Vec<f64>,
+    pub(crate) up: Vec<f64>,
+    pub(crate) un: Vec<f64>,
+    pub(crate) cell: f64,
+    pub(crate) a: f64,
+    pub(crate) b0k: f64,
+    pub(crate) lam: f64,
+    pub(crate) dam: f64,
     /// 노드당 힘 1 N이 다음 변위에 주는 양
-    gain: f64,
+    pub(crate) gain: f64,
     rings: Vec<Ring>,
     /// 행 우선 순회에서 각 노드가 속한 고리 번호
     ring_of: Vec<u32>,
     /// 고리별 변위 합: 이번, 한 스텝 전, 두 스텝 전
     ring_sum: [Vec<f64>; 3],
-    volume: f64,
-    volume_prev: f64,
+    pub(crate) volume: f64,
+    pub(crate) volume_prev: f64,
 }
 
 impl Membrane {
     /// `headroom`: 장력이 T0의 몇 배까지 커져도 격자가 안정하도록 잡을지(1이면 기본 격자).
-    fn new(head: &Head, radius: f64, k: f64, damping: bool, headroom: f64) -> Self {
+    pub(crate) fn new(head: &Head, radius: f64, k: f64, damping: bool, headroom: f64) -> Self {
         let c2 = head.tension_n_per_m / head.area_density_kg_m2;
         let (b0, b1) = if damping {
             (DAMPING_B0, DAMPING_B1)
@@ -251,13 +253,13 @@ impl Membrane {
         }
     }
 
-    fn nodes(&self) -> usize {
+    pub(crate) fn nodes(&self) -> usize {
         self.spans.iter().map(|(a, b)| b - a).sum()
     }
 
     /// 축상 거리 z에서 각 노드까지의 지연을 3차 라그랑주 4탭으로 나눈 고리.
     /// 같은 거리(i²+j²)의 노드는 한 고리로 묶는다.
-    fn build_rings(&mut self, z: f64, sign: f64, k: f64) {
+    pub(crate) fn build_rings(&mut self, z: f64, sign: f64, k: f64) {
         let mut classes: Vec<usize> = Vec::new();
         let mut index = vec![usize::MAX; 2 * self.half * self.half + 1];
         for (j, (s, e)) in self.spans.iter().enumerate() {
@@ -318,7 +320,7 @@ impl Membrane {
         }
     }
 
-    fn predict(&mut self) {
+    pub(crate) fn predict(&mut self) {
         let n = self.n;
         let (a, b0k, lam, dam) = (self.a, self.b0k, self.lam, self.dam);
         for j in 1..n - 1 {
@@ -352,7 +354,7 @@ impl Membrane {
     }
 
     /// 모든 노드에 같은 압력(노드당 힘 f_node)을 더한다.
-    fn push_uniform(&mut self, f_node: f64) {
+    pub(crate) fn push_uniform(&mut self, f_node: f64) {
         let d = self.gain * f_node;
         for j in 0..self.n {
             let (s, e) = self.spans[j];
@@ -362,7 +364,7 @@ impl Membrane {
         }
     }
 
-    fn node_sum(&self, z: &[f64]) -> f64 {
+    pub(crate) fn node_sum(&self, z: &[f64]) -> f64 {
         let mut lanes = [0.0f64; 8];
         for (j, (s, e)) in self.spans.iter().enumerate() {
             let (chunks, rest) = z[j * self.n + s..j * self.n + e].as_chunks::<8>();
@@ -382,7 +384,7 @@ impl Membrane {
         sum * self.h * self.h
     }
 
-    fn kinetic_and_potential(&self, c2: f64, b1: f64, k: f64) -> f64 {
+    pub(crate) fn kinetic_and_potential(&self, c2: f64, b1: f64, k: f64) -> f64 {
         let (mut kin, mut pot, mut cor) = (0.0, 0.0, 0.0);
         let n = self.n;
         for j in 1..n - 1 {
@@ -445,7 +447,7 @@ impl Membrane {
         p_plus
     }
 
-    fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         std::mem::swap(&mut self.up, &mut self.u);
         std::mem::swap(&mut self.u, &mut self.un);
         self.volume_prev = self.volume;
@@ -453,7 +455,7 @@ impl Membrane {
     }
 
     /// 정지한 초기 변위에서 시작할 때 첫 가속도가 0이 되도록 고리 합을 채운다.
-    fn prime_rings(&mut self) {
+    pub(crate) fn prime_rings(&mut self) {
         let mut sum = vec![0.0; self.rings.len()];
         let mut at = 0;
         for (j, (s, e)) in self.spans.iter().enumerate() {
@@ -469,7 +471,7 @@ impl Membrane {
 
     /// 이 스텝의 가속도를 고리별로 더해 음압 버퍼의 미래 위치에 나눠 싣는다.
     /// 고리 합의 2차 차분이 가속도 합과 같으므로 노드는 한 번만 읽는다.
-    fn radiate(&mut self, step: usize, k: f64, out: &mut [f64]) {
+    pub(crate) fn radiate(&mut self, step: usize, k: f64, out: &mut [f64]) {
         self.ring_sum.rotate_right(1);
         let [now, before, oldest] = &mut self.ring_sum;
         now.fill(0.0);

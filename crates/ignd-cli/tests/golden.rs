@@ -2,6 +2,8 @@
 //! `IGND_BLESS=1 cargo test`일 때만 tests/golden/의 지표 스냅샷을 다시 쓴다.
 use ignd_core::analysis::{diagnose, Diagnosis};
 use ignd_core::render::{render, SolverConfig};
+use ignd_core::snare_render::render_snare;
+use ignd_core::snare_spec::SnareSpec;
 use ignd_core::spec::{Spec, SAMPLE_RATE_HZ};
 use std::path::PathBuf;
 
@@ -45,9 +47,16 @@ fn compare(got: &Diagnosis, want: &Diagnosis) -> Vec<String> {
 fn golden(name: &str) {
     let spec_path = dir().join(format!("{name}.spec.json"));
     let want_path = dir().join(format!("{name}.metrics.json"));
-    let spec = Spec::from_json(&std::fs::read_to_string(spec_path).unwrap()).unwrap();
-    let r = render(&spec, &SolverConfig::default()).unwrap();
-    let got = diagnose(&r.pressure_pa, SAMPLE_RATE_HZ).unwrap();
+    let text = std::fs::read_to_string(spec_path).unwrap();
+    let pressure = if text.contains("membrane.snare") {
+        render_snare(&SnareSpec::from_json(&text, false).unwrap())
+            .unwrap()
+            .pressure_pa
+    } else {
+        let spec = Spec::from_json(&text).unwrap();
+        render(&spec, &SolverConfig::default()).unwrap().pressure_pa
+    };
+    let got = diagnose(&pressure, SAMPLE_RATE_HZ).unwrap();
     if std::env::var("IGND_BLESS").is_ok_and(|v| v == "1") {
         std::fs::write(
             &want_path,
@@ -65,6 +74,21 @@ fn golden(name: &str) {
     let want: Diagnosis = serde_json::from_str(&text).unwrap();
     let bad = compare(&got, &want);
     assert!(bad.is_empty(), "{name}:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn snare_on() {
+    golden("snare_on");
+}
+
+#[test]
+fn snare_off() {
+    golden("snare_off");
+}
+
+#[test]
+fn snare_roll_with_strainer_off() {
+    golden("snare_roll");
 }
 
 #[test]

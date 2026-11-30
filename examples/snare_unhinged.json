@@ -1,0 +1,24 @@
+{
+  "schema_version": "0.2-g1",
+  "mode": "unhinged",
+  "instrument": {
+    "id": "glass-2m-100-wires",
+    "type": "membrane.snare",
+    "diameter_m": 2.0,
+    "depth_m": 0.3,
+    "batter": { "tension_n_per_m": 8000.0, "area_density_kg_m2": 1.2 },
+    "resonant": { "tension_n_per_m": 8000.0, "area_density_kg_m2": 0.5 },
+    "strainer": {
+      "engaged": true,
+      "wire_count": 100,
+      "wire_tension_n": 20.0,
+      "wire_density_kg_m": 0.02,
+      "wire_length_m": 0.9,
+      "preload_m": 0.0
+    }
+  },
+  "performance": [
+    { "time_s": 0.02, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 10.0 }
+  ],
+  "render": { "sample_rate_hz": 48000, "duration_s": 0.3, "quality": "draft" }
+}

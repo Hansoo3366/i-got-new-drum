@@ -98,3 +98,97 @@ fn bad_input_fails_without_writing_wav() {
     }
     assert!(!ignd(&["serve"]).status.success());
 }
+
+const SNARE: &str = "../../tests/golden/snare_roll.spec.json";
+
+#[test]
+fn snare_renders_identical_bytes_and_records_the_switch_guard() {
+    let (a, b) = (temp("snare_a.wav"), temp("snare_b.wav"));
+    render_ok(SNARE, &a);
+    render_ok(SNARE, &b);
+    assert!(std::fs::read(&a).unwrap() == std::fs::read(&b).unwrap());
+    let text = std::fs::read_to_string(a.with_extension("manifest.json")).unwrap();
+    let other = std::fs::read_to_string(b.with_extension("manifest.json")).unwrap();
+    assert!(text == other, "manifest 바이트가 다릅니다");
+    let m: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(m["engine"]["gate"], "G1");
+    let guard = &m["stats"]["switch_guard"][0];
+    assert_eq!(guard["passed"], true);
+    assert!(!m["approximations"].as_array().unwrap().is_empty());
+}
+
+fn edited(name: &str, edit: impl Fn(&mut serde_json::Value)) -> PathBuf {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(SNARE).unwrap()).unwrap();
+    edit(&mut v);
+    let p = temp(name);
+    std::fs::write(&p, v.to_string()).unwrap();
+    p
+}
+
+#[test]
+fn unhinged_lifts_the_realistic_limits_but_not_the_numeric_ones() {
+    let big = edited("big.json", |v| {
+        v["instrument"]["batter"]["area_density_kg_m2"] = 2.0.into();
+        v["instrument"]["batter"]["tension_n_per_m"] = 20_000.0.into();
+        v["render"]["duration_s"] = 0.05.into();
+        v["performance"] = serde_json::json!([
+            {"time_s": 0.0, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 1.0}
+        ]);
+    });
+    let out = temp("big.wav");
+    let path = big.to_str().unwrap();
+    let r = ignd(&["render", path, "-o", out.to_str().unwrap()]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("허용 범위"));
+    let r = ignd(&["render", path, "-o", out.to_str().unwrap(), "--unhinged"]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    // 수치 방어선은 unhinged에서도 남는다.
+    let bad = edited("negative.json", |v| {
+        v["instrument"]["batter"]["tension_n_per_m"] = (-1.0).into();
+    });
+    let huge = edited("huge.json", |v| {
+        v["instrument"]["diameter_m"] = 200.0.into();
+    });
+    for p in [bad, huge] {
+        let r = ignd(&[
+            "render",
+            p.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--unhinged",
+        ]);
+        assert!(!r.status.success(), "{}", p.display());
+    }
+}
+
+#[test]
+fn snare_spec_rejects_unknown_fields_and_bad_values() {
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(&str, Edit); 6] = [
+        ("unknown.json", |v| {
+            v["instrument"]["shell"] = "maple".into()
+        }),
+        ("lug.json", |v| {
+            v["instrument"]["batter"]["lug_load_normalized"] = serde_json::json!([0.5, 0.6])
+        }),
+        ("nostrike.json", |v| {
+            v["performance"] = serde_json::json!([])
+        }),
+        ("outside.json", |v| {
+            v["performance"][0]["position_normalized"] = serde_json::json!([0.9, 0.9])
+        }),
+        ("late.json", |v| v["performance"][0]["time_s"] = 99.0.into()),
+        ("event.json", |v| {
+            v["performance"][0]["stick"] = "wood_5a".into()
+        }),
+    ];
+    for (name, edit) in cases {
+        let p = edited(name, edit);
+        let out = temp("bad_snare.wav");
+        let _ = std::fs::remove_file(&out);
+        let r = ignd(&["render", p.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        assert!(!r.status.success(), "{name}");
+        assert!(!out.exists(), "{name}");
+    }
+}
