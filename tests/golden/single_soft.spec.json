@@ -1,0 +1,21 @@
+{
+  "schema_version": "0.2-g0",
+  "instrument": {
+    "id": "golden-soft",
+    "type": "membrane.single",
+    "radius_m": 0.1778,
+    "tension_n_per_m": 3000.0,
+    "area_density_kg_m2": 0.353
+  },
+  "strike": {
+    "position_normalized": [
+      0.1,
+      0.0
+    ],
+    "speed_m_s": 0.8
+  },
+  "render": {
+    "sample_rate_hz": 48000,
+    "duration_s": 1.0
+  }
+}

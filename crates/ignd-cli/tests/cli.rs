@@ -1,0 +1,100 @@
+//! CLI 종단 테스트: 렌더 결정론, diagnose 정확도, 오류 처리.
+#![allow(clippy::disallowed_methods)] // 기준값 계산용
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const EXAMPLE: &str = "../../examples/membrane_14in_single.json";
+
+fn ignd(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ignd"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn temp(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
+}
+
+fn render_ok(spec: &str, out: &Path) {
+    let r = ignd(&["render", spec, "-o", out.to_str().unwrap()]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+#[test]
+fn same_input_renders_identical_bytes() {
+    let (a, b) = (temp("det_a.wav"), temp("det_b.wav"));
+    render_ok(EXAMPLE, &a);
+    render_ok(EXAMPLE, &b);
+    let (x, y) = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+    assert!(x.len() > 100_000);
+    assert!(x == y, "WAV 바이트가 다릅니다");
+    let read = |p: &Path| std::fs::read(p.with_extension("manifest.json")).unwrap();
+    assert!(read(&a) == read(&b), "manifest 바이트가 다릅니다");
+}
+
+#[test]
+fn wav_is_48k_24bit_mono_and_manifest_lists_approximations() {
+    let out = temp("format.wav");
+    render_ok(EXAMPLE, &out);
+    let s = hound::WavReader::open(&out).unwrap().spec();
+    assert_eq!(
+        (s.sample_rate, s.bits_per_sample, s.channels),
+        (48_000, 24, 1)
+    );
+    // 채널 마스크가 1(왼쪽 전면)이면 한쪽 귀에서만 재생될 수 있다. 4는 중앙 전면이다.
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(bytes[40..44], [4, 0, 0, 0]);
+    let text = std::fs::read_to_string(out.with_extension("manifest.json")).unwrap();
+    let m: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(!m["approximations"].as_array().unwrap().is_empty());
+    assert!(!m["not_implemented"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn diagnose_reports_f01_within_one_percent_of_analytic() {
+    let out = temp("diagnose.wav");
+    render_ok(EXAMPLE, &out);
+    let r = ignd(&["diagnose", out.to_str().unwrap()]);
+    assert!(r.status.success());
+    let d: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    // 5.1절 식을 예제 값으로 직접 계산한다.
+    let want =
+        2.404825557695773 / (2.0 * std::f64::consts::PI * 0.1778) * (3000.0f64 / 0.353).sqrt();
+    let got = d["f01_hz"].as_f64().unwrap();
+    assert!((got / want - 1.0).abs() < 0.01, "{got} vs {want}");
+    for key in ["attack_rise_ms", "spectral_centroid_hz"] {
+        assert!(d[key].as_f64().unwrap() > 0.0, "{key}");
+    }
+    assert!(!d["mode_peaks"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn bad_input_fails_without_writing_wav() {
+    let spec = std::fs::read_to_string(EXAMPLE).unwrap();
+    for (name, text) in [
+        ("snare", spec.replace("membrane.single", "membrane.snare")),
+        (
+            "clip",
+            spec.replace("\"speed_m_s\": 3.5", "\"speed_m_s\": 30.0")
+                .replace("0.353", "0.05")
+                .replace("3000.0", "4000.0"),
+        ),
+        ("json", "{".to_string()),
+    ] {
+        let path = temp(&format!("bad_{name}.json"));
+        std::fs::write(&path, text).unwrap();
+        let out = temp(&format!("bad_{name}.wav"));
+        let _ = std::fs::remove_file(&out);
+        let r = ignd(&[
+            "render",
+            path.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(!r.status.success(), "{name}");
+        assert!(!out.exists(), "{name}");
+    }
+    assert!(!ignd(&["serve"]).status.success());
+}

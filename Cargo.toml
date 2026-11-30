@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/ignd-core", "crates/ignd-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# 테스트가 물리 적분을 돌리므로 최적화한다. (Rust는 최적화로 부동소수점 결과를 바꾸지 않는다)
+[profile.dev]
+opt-level = 2
