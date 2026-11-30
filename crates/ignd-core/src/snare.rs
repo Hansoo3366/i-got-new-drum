@@ -485,6 +485,18 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
 
 /// 관측점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m]. 아랫막까지의 거리에는 깊이를 더한다.
 pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
+    run(p, probes, None)
+}
+
+/// 스틱 접촉 대신 정해진 힘 F(t) [N]을 윗막의 팁 원판에 가한다(실험용). 에너지 기록은 지원하지 않는다.
+pub fn simulate_forced(p: &Params, force: &[f64]) -> Result<Output, String> {
+    if p.record_energy {
+        return Err("정해진 힘에서는 에너지를 기록하지 않습니다".into());
+    }
+    run(p, &[], Some(force))
+}
+
+fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output, String> {
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
     let mut batter = Membrane::new(&p.batter, p.radius_m, k, p.damping, p.tension_headroom);
@@ -681,7 +693,10 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
         } else {
             None
         };
-        let fs = law_s.solve(eta, s_free, compliance);
+        let fs = match forced {
+            Some(f) => f.get(step).copied().unwrap_or(0.0),
+            None => law_s.solve(eta, s_free, compliance),
+        };
         for (q, v) in &disc {
             batter.un[*q] += batter.gain * v * fs;
         }
