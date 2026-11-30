@@ -74,6 +74,44 @@ fn stick_bending_energy_is_conserved_full() {
     check_energy_of(base, 0.5, &[1.0, 5.0, 15.0, 30.0]);
 }
 
+/// 장력 변조(등록 기준 T0)도 같은 합격선을 지킨다.
+#[test]
+fn tension_modulation_energy_is_conserved_short() {
+    let base = Params {
+        tension_modulation: 4.9e5,
+        tension_headroom: 4.0,
+        ..Params::default()
+    };
+    check_energy_of(base, 0.02, &[1.0, 30.0]);
+}
+
+#[test]
+#[ignore = "등록 기준 T0 전체(0.5 s), --release로 실행"]
+fn tension_modulation_energy_is_conserved_full() {
+    let base = Params {
+        tension_modulation: 4.9e5,
+        tension_headroom: 4.0,
+        ..Params::default()
+    };
+    check_energy_of(base, 0.5, &[1.0, 5.0, 15.0, 30.0]);
+}
+
+/// 장력 변조 진단값: 5 m/s에서 순간 장력이 T0보다 커지고 격자 여유(4배) 안이며 초과 스텝이 없다.
+#[test]
+fn tension_modulation_reports_a_rising_tension() {
+    let o = simulate(&Params {
+        tension_modulation: 4.9e5,
+        tension_headroom: 4.0,
+        strainer_on: false,
+        seconds: 0.02,
+        ..Params::default()
+    })
+    .unwrap();
+    assert!(o.peak_tension_ratio > 1.05, "{}", o.peak_tension_ratio);
+    assert!(o.peak_tension_ratio < 4.0);
+    assert_eq!(o.tension_overrun, 0);
+}
+
 #[test]
 fn stick_bending_changes_the_contact_force() {
     let a = simulate(&Params {

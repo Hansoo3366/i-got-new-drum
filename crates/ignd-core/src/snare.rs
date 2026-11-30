@@ -59,6 +59,12 @@ pub struct Params {
     pub stick_mass_kg: f64,
     /// 스틱 굽힘 모드(`STICK_MODES`)를 켠다. 실험용이며 기본은 끔.
     pub stick_bending: bool,
+    /// 스틱–윗막 접촉 강성 [N/m^1.5]. 실험용이며 기본은 `CONTACT_STIFFNESS`.
+    pub contact_stiffness: f64,
+    /// 윗막 장력 변조 계수 η = Et/(2(1−ν²)) [N/m]. T = T0 + η⟨|∇u|²⟩. 0이면 끔(실험용).
+    pub tension_modulation: f64,
+    /// 윗막 격자를 잡을 때 쓰는 최대 장력 배수(T_max/T0). 1이면 기본 격자.
+    pub tension_headroom: f64,
     pub damping: bool,
     pub record_energy: bool,
 }
@@ -91,6 +97,9 @@ impl Default for Params {
             speed_m_s: 5.0,
             stick_mass_kg: STICK_EFFECTIVE_MASS_KG,
             stick_bending: false,
+            contact_stiffness: CONTACT_STIFFNESS,
+            tension_modulation: 0.0,
+            tension_headroom: 1.0,
             damping: true,
             record_energy: false,
         }
@@ -119,6 +128,9 @@ pub struct Output {
     pub energy_drift: f64,
     pub max_step_increase: f64,
     pub diverged: bool,
+    /// 장력 변조가 격자 여유를 넘거나 음의 장력이 나온 스텝 수(0이 아니면 결과를 믿지 말 것)
+    pub tension_overrun: usize,
+    pub peak_tension_ratio: f64,
     pub wire_contacts: usize,
     pub peak_wire_force: f64,
     pub batter_nodes: usize,
@@ -180,7 +192,8 @@ struct Membrane {
 }
 
 impl Membrane {
-    fn new(head: &Head, radius: f64, k: f64, damping: bool) -> Self {
+    /// `headroom`: 장력이 T0의 몇 배까지 커져도 격자가 안정하도록 잡을지(1이면 기본 격자).
+    fn new(head: &Head, radius: f64, k: f64, damping: bool, headroom: f64) -> Self {
         let c2 = head.tension_n_per_m / head.area_density_kg_m2;
         let (b0, b1) = if damping {
             (DAMPING_B0, DAMPING_B1)
@@ -188,7 +201,7 @@ impl Membrane {
             (0.0, 0.0)
         };
         // 안정 조건 k²c²λ/4 + k·B1·c²λ ≤ 1, λ_max = 8/h² (감쇠 유무와 무관하게 같은 격자)
-        let h_min = sqrt(c2 * k * k * (2.0 + 8.0 * DAMPING_B1 / k));
+        let h_min = sqrt(headroom * c2 * k * k * (2.0 + 8.0 * DAMPING_B1 / k));
         let half = (radius / (h_min * 1.001)).floor() as usize;
         let h = radius / half as f64;
         let n = 2 * half + 1;
@@ -375,6 +388,52 @@ impl Membrane {
         self.cell * (kin + pot + cor)
     }
 
+    /// Berger형 장력 변조. 이번 스텝의 nodewise Laplacian(lu)을 쓴 합을 돌려준다.
+    /// (Q2 = Σlu², P* = -Σ u*·lu, P_prev = -Σ u^{n-1}·lu). u*는 un의 현재 값이다.
+    fn berger_sums(&self) -> (f64, f64, f64) {
+        let n = self.n;
+        let (mut q2, mut pn, mut pp) = (0.0, 0.0, 0.0);
+        for j in 1..n - 1 {
+            let (s, e) = self.spans[j];
+            for p in j * n + s..j * n + e {
+                let lu =
+                    self.u[p - 1] + self.u[p + 1] + self.u[p - n] + self.u[p + n] - 4.0 * self.u[p];
+                q2 += lu * lu;
+                pn -= self.un[p] * lu;
+                pp -= self.up[p] * lu;
+            }
+        }
+        (q2, pn, pp)
+    }
+
+    /// 노드별 lu에 β·s를 곱해 un에 더한다.
+    fn berger_apply(&mut self, beta_s: f64) {
+        let n = self.n;
+        for j in 1..n - 1 {
+            let (s, e) = self.spans[j];
+            for p in j * n + s..j * n + e {
+                let lu =
+                    self.u[p - 1] + self.u[p + 1] + self.u[p - n] + self.u[p + n] - 4.0 * self.u[p];
+                self.un[p] += beta_s * lu;
+            }
+        }
+    }
+
+    /// -Σ un·lu(u): 장력 변조의 (1/2) P_+ 정의에 쓰는 쌍선형 값
+    fn berger_pair(&self) -> f64 {
+        let n = self.n;
+        let mut p_plus = 0.0;
+        for j in 1..n - 1 {
+            let (s, e) = self.spans[j];
+            for p in j * n + s..j * n + e {
+                let lu =
+                    self.u[p - 1] + self.u[p + 1] + self.u[p - n] + self.u[p + n] - 4.0 * self.u[p];
+                p_plus -= self.un[p] * lu;
+            }
+        }
+        p_plus
+    }
+
     fn advance(&mut self) {
         std::mem::swap(&mut self.up, &mut self.u);
         std::mem::swap(&mut self.u, &mut self.un);
@@ -426,8 +485,8 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
 pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
-    let mut batter = Membrane::new(&p.batter, p.radius_m, k, p.damping);
-    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping);
+    let mut batter = Membrane::new(&p.batter, p.radius_m, k, p.damping, p.tension_headroom);
+    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, 1.0);
     batter.build_rings(DRY_DISTANCE_M, -1.0, k);
     resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k);
     let probe_taps: Vec<(Vec<Ring>, Vec<Ring>)> = probes
@@ -469,7 +528,7 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
     let wcell = w.density_kg_m * h;
     let gw = k * k / wcell / (1.0 + wb);
     let law_w = Law(w.stiffness_line * h);
-    let law_s = Law(CONTACT_STIFFNESS);
+    let law_s = Law(p.contact_stiffness);
     let (mut wp, mut ww, mut wx) = (
         vec![0.0; stride * strands],
         vec![0.0; stride * strands],
@@ -525,6 +584,7 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
         }
         s
     };
+    let area = PI * p.radius_m * p.radius_m;
     let mass = p.stick_mass_kg;
     let gs = k * k / mass;
     let (mut xp, mut x) = (-k * p.speed_m_s, 0.0);
@@ -589,10 +649,48 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
             tip_old += qp[i];
         }
         let eta = tip_old - under(&batter.up);
-        let s_free = tip_free - under(&batter.un) - eta;
-        let fs = law_s.solve(eta, s_free, batter.gain * disc_sq + tip_gain);
+        let mut s_free = tip_free - under(&batter.un) - eta;
+        let mut compliance = batter.gain * disc_sq + tip_gain;
+        // 장력 변조: S = s0 + s1·fs, un += βS·lu. 팁의 Σv·lu = -w 로 접촉식에 들어간다.
+        let berger = if p.tension_modulation != 0.0 {
+            let (q2, pn, pp) = batter.berger_sums();
+            let w_tip: f64 = {
+                let mut t = 0.0;
+                for (q, v) in &disc {
+                    let nn = batter.n;
+                    t -= v
+                        * (batter.u[*q - 1]
+                            + batter.u[*q + 1]
+                            + batter.u[*q - nn]
+                            + batter.u[*q + nn]
+                            - 4.0 * batter.u[*q]);
+                }
+                t
+            };
+            let beta = batter.a * k * k / (p.batter.area_density_kg_m2 * batter.h * batter.h);
+            let c = p.tension_modulation / (2.0 * area);
+            let den = 1.0 + c * beta * q2;
+            let s0 = c * (pn + pp) / den;
+            let s1 = c * batter.gain * w_tip / den;
+            // 접촉력 1 N이 S를 바꾸는 만큼 팁 변위가 달라진다: 팁의 w = -Σv·lu
+            s_free += beta * w_tip * s0;
+            compliance -= beta * w_tip * s1;
+            Some((beta, s0, s1))
+        } else {
+            None
+        };
+        let fs = law_s.solve(eta, s_free, compliance);
         for (q, v) in &disc {
             batter.un[*q] += batter.gain * v * fs;
+        }
+        if let Some((beta, s0, s1)) = berger {
+            let added = s0 + s1 * fs;
+            let ratio = 1.0 + added / p.batter.tension_n_per_m;
+            out.peak_tension_ratio = out.peak_tension_ratio.max(ratio);
+            if ratio > p.tension_headroom || added < -0.05 * p.batter.tension_n_per_m {
+                out.tension_overrun += 1;
+            }
+            batter.berger_apply(beta * added);
         }
         let xn = x_free - gs * fs;
         for i in 0..mode_count {
@@ -622,6 +720,10 @@ pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> 
             let mut e = batter.kinetic_and_potential(c2b, b1, k)
                 + resonant.kinetic_and_potential(c2r, b1, k);
             // 공기 퍼텐셜 ½K·ΔV_{n+1}·ΔV_n (도약 격자)
+            if p.tension_modulation != 0.0 {
+                let pair = batter.berger_pair();
+                e += p.tension_modulation / (4.0 * area) * pair * pair;
+            }
             let dv_new = batter.node_sum(&batter.un) - resonant.node_sum(&resonant.un);
             e += 0.5 * air * dv * dv_new;
             for t in 0..strands {
@@ -703,7 +805,7 @@ mod tests {
             tension_n_per_m: 3000.0,
             area_density_kg_m2: 0.353,
         };
-        let mut m = Membrane::new(&head, 0.1778, K, true);
+        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0);
         let at = [
             FAR * sin(theta) * cos(phi),
             FAR * sin(theta) * sin(phi),
@@ -780,6 +882,71 @@ mod tests {
         );
         let y_side = amplitude(&shape, PI / 6.0, PI / 2.0);
         assert!(y_side < 0.01 * expected, "{y_side}");
+    }
+
+    /// 등록 기준 T1: 축대칭 1차 모드를 크게 놓았을 때 장력 변조가 만드는 주기 변화가 Duffing 해석해와 맞는다.
+    #[test]
+    fn berger_matches_duffing_for_a_single_mode() {
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.353,
+        };
+        let (radius, area) = (0.1778, PI * 0.1778 * 0.1778);
+        let eta = 4.9e5;
+        let period = |amplitude: f64, eta: f64| -> f64 {
+            let mut m = Membrane::new(&head, radius, K, false, 2.0);
+            for j in 0..m.n {
+                let (s, e) = m.spans[j];
+                for i in s..e {
+                    let x = (i as f64 - m.half as f64) * m.h;
+                    let y = (j as f64 - m.half as f64) * m.h;
+                    let r = sqrt(x * x + y * y);
+                    let v = amplitude * jn(0, 2.404_825_557_695_773 * r / radius);
+                    m.u[j * m.n + i] = v;
+                    m.up[j * m.n + i] = v;
+                }
+            }
+            m.volume = m.node_sum(&m.u);
+            let mut times = Vec::new();
+            let mut last = m.volume;
+            for step in 0..24_000 {
+                m.predict();
+                if eta != 0.0 {
+                    let (q2, pn, pp) = m.berger_sums();
+                    let beta = m.a * K * K / (head.area_density_kg_m2 * m.h * m.h);
+                    let c = eta / (2.0 * area);
+                    m.berger_apply(beta * c * (pn + pp) / (1.0 + c * beta * q2));
+                }
+                m.advance();
+                if last < 0.0 && m.volume >= 0.0 {
+                    times.push(step as f64 + 1.0 - m.volume / (m.volume - last));
+                }
+                last = m.volume;
+            }
+            (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64
+        };
+        // Duffing: q'' + ω0²(1 + γq²)q = 0, γ = η/T0·α²J1(α)²/R², 주기 = 4∫dq/√(…)
+        let alpha = 2.404_825_557_695_773;
+        let j1 = jn(1, alpha);
+        let gamma = eta / 3000.0 * alpha * alpha * j1 * j1 / (radius * radius);
+        let a = 0.006;
+        let n = 20_000;
+        let mut integral = 0.0;
+        for i in 0..n {
+            let theta = (i as f64 + 0.5) / n as f64 * PI / 2.0;
+            let q = a * sin(theta);
+            // q = a sinθ 로 바꾸면 dq = a cosθ dθ, ½q'² = ω0²(½(a²-q²) + ¼γ(a⁴-q⁴))
+            integral += 1.0 / sqrt(1.0 + 0.5 * gamma * (a * a + q * q));
+        }
+        let ratio = (PI / 2.0) / (integral * PI / 2.0 / n as f64);
+        // ratio = T_lin / T_nl = f_nl / f_lin
+        let lin = period(1e-6, 0.0);
+        let nl = period(a, eta);
+        assert!(
+            ((lin / nl) / ratio - 1.0).abs() < 0.005,
+            "{} {ratio}",
+            lin / nl
+        );
     }
 
     /// 굽힘 모드의 자유 진동수와 감쇠(도약법의 분산 0.6%까지 허용)
