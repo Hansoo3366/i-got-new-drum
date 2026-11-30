@@ -24,6 +24,10 @@ pub struct Case {
     pub wire: bool,
     /// FDTD 전용. 와이어 줄 수(모달은 1줄만 지원)
     pub wires: usize,
+    /// FDTD 전용. 와이어 양 끝을 막 쪽으로 밀어 넣은 거리 [m]. 0이면 간격 0에서 시작한다.
+    pub preload_m: f64,
+    /// 와이어 장력 [N]. 기본값은 WIRE_TENSION
+    pub wire_tension: f64,
     pub record_energy: bool,
 }
 
@@ -37,6 +41,8 @@ impl Case {
             damping: true,
             wire: true,
             wires: 1,
+            preload_m: 0.0,
+            wire_tension: WIRE_TENSION,
             record_energy: false,
         }
     }
@@ -162,19 +168,23 @@ pub struct Outcome {
     pub contact_points: usize,
 }
 
+/// 초기 에너지 대비 변화를 잰다. 예압의 정적 에너지(baseline)는 빼고, 스틱 운동에너지(scale)로 나눈다.
 pub struct EnergyMeter {
-    initial: f64,
+    baseline: f64,
+    scale: f64,
     previous: f64,
     pub drift: f64,
     pub increase: f64,
 }
 
 impl EnergyMeter {
-    pub fn new(speed: f64) -> Self {
-        let initial = 0.5 * STICK_EFFECTIVE_MASS_KG * speed * speed;
+    /// `static_energy`: 시작 시점의 정적 에너지(스틱 운동에너지 제외)
+    pub fn new(speed: f64, static_energy: f64) -> Self {
+        let scale = 0.5 * STICK_EFFECTIVE_MASS_KG * speed * speed;
         EnergyMeter {
-            initial,
-            previous: initial,
+            baseline: static_energy + scale,
+            scale,
+            previous: static_energy + scale,
             drift: 0.0,
             increase: 0.0,
         }
@@ -186,8 +196,8 @@ impl EnergyMeter {
             self.increase = f64::INFINITY;
             return;
         }
-        self.drift = self.drift.max((e / self.initial - 1.0).abs());
-        self.increase = self.increase.max((e - self.previous) / self.initial);
+        self.drift = self.drift.max(((e - self.baseline) / self.scale).abs());
+        self.increase = self.increase.max((e - self.previous) / self.scale);
         self.previous = e;
     }
 }

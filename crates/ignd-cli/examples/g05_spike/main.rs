@@ -294,6 +294,83 @@ fn g1_first_task() {
     println!("속도 판정: {}", if all { "합격" } else { "불합격" });
 }
 
+/// G1 예압 실험(experiments/log.md에 사전 등록): 되튐이 줄어드는지 잰다.
+fn g1_preload() {
+    println!("## G1 예압 (20줄, 48 kHz, 5 m/s)");
+    println!("T | d mm | 타격 피크(0-3 ms) | 되튐 피크(5-20 ms) | 무타격 피크(0.05 s) | 무감쇠 드리프트 | 감쇠 스텝 증가 | 2-10k ON/OFF dB(0-30ms) | 판정");
+    for tension in [5.0, 20.0] {
+        for d_mm in [0.0, 0.1, 0.3, 0.5, 1.0, 2.0] {
+            let base = Case {
+                fs: 48_000.0,
+                wires: 20,
+                wire_tension: tension,
+                preload_m: d_mm * 1e-3,
+                ..Case::base()
+            };
+            let hit = fdtd::run(&base);
+            let window = |o: &Outcome, a: usize, b: usize| {
+                o.pressure[a * 48..b * 48]
+                    .iter()
+                    .fold(0.0f64, |m, v| m.max(v.abs()))
+            };
+            let (strike, slap) = (window(&hit, 0, 3), window(&hit, 5, 20));
+            let quiet = fdtd::run(&Case {
+                speed: 0.0,
+                seconds: 0.05,
+                ..base
+            });
+            let silence = quiet.pressure.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let short = Case {
+                seconds: 0.1,
+                record_energy: true,
+                ..base
+            };
+            let free = fdtd::run(&Case {
+                damping: false,
+                ..short
+            });
+            let lossy = fdtd::run(&short);
+            let off = fdtd::run(&Case {
+                wire: false,
+                ..base
+            });
+            let high = |o: &Outcome| band_energy(&o.pressure[..1440], 48_000.0, 2_000.0, 10_000.0);
+            let gain = 10.0 * ignd_core::math::log10(high(&hit) / high(&off));
+            let stable = !free.diverged
+                && !lossy.diverged
+                && free.energy_drift < MAX_DRIFT
+                && lossy.max_step_increase < MAX_STEP_INCREASE;
+            let ok = slap <= strike && silence <= 0.1 && stable;
+            println!(
+                "{tension} | {d_mm} | {strike:.1} | {slap:.1} | {silence:.4} | {:.2e} | {:.2e} | {gain:+.1} | {}",
+                free.energy_drift, lossy.max_step_increase,
+                if ok { "성공" } else { "실패" }
+            );
+        }
+    }
+}
+
+/// [lo, hi) Hz 대역의 에너지(짧은 구간용, Hann 창)
+fn band_energy(x: &[f64], fs: f64, lo: f64, hi: f64) -> f64 {
+    let n = x.len().next_power_of_two();
+    let mut re = vec![0.0; n];
+    let m = (x.len() - 1) as f64;
+    for (i, v) in x.iter().enumerate() {
+        let c = ignd_core::math::cos(2.0 * ignd_core::math::PI * i as f64 / m);
+        re[i] = v * (0.5 - 0.5 * c);
+    }
+    let mut im = vec![0.0; n];
+    ignd_core::analysis::fft(&mut re, &mut im);
+    let mut e = 0.0;
+    for k in 1..n / 2 {
+        let f = k as f64 * fs / n as f64;
+        if f >= lo && f < hi {
+            e += re[k] * re[k] + im[k] * im[k];
+        }
+    }
+    e
+}
+
 /// 와이어 없이 두 솔버를 격자·차단 주파수로 정제하며 서로 맞는지 본다.
 fn cross() {
     println!("## 교차 검증 (와이어 없음, 5 m/s)");
@@ -340,6 +417,10 @@ fn wire_cost() {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--g1-preload") {
+        g1_preload();
+        return;
+    }
     if std::env::args().any(|a| a == "--g1-wires20") {
         g1_first_task();
         return;
@@ -488,6 +569,42 @@ mod tests {
             &SPEEDS,
             JUDGE_SECONDS,
         );
+    }
+
+    /// 예압은 정적 평형에서 시작해야 한다: 스틱 없이 소리가 나면 시작이 클릭이라는 뜻이다.
+    #[test]
+    fn preload_starts_at_rest_and_stays_stable() {
+        let quiet = Case {
+            fs: 48_000.0,
+            wires: 20,
+            preload_m: 1e-3,
+            seconds: 0.02,
+            speed: 0.0,
+            ..Case::base()
+        };
+        let peak = |o: &Outcome| o.pressure.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let o = fdtd::run(&quiet);
+        assert!(peak(&o) < 1e-6, "{}", peak(&o));
+        // 예압이 없는 것과 달라야 한다: 실제로 막이 눌려 있다.
+        let hit = fdtd::run(&Case {
+            speed: 5.0,
+            record_energy: true,
+            ..quiet
+        });
+        let plain = fdtd::run(&Case {
+            preload_m: 0.0,
+            speed: 5.0,
+            ..quiet
+        });
+        assert!((peak(&hit) / peak(&plain) - 1.0).abs() > 1e-3);
+        assert!(!hit.diverged && hit.max_step_increase < MAX_STEP_INCREASE);
+        let free = fdtd::run(&Case {
+            damping: false,
+            speed: 5.0,
+            record_energy: true,
+            ..quiet
+        });
+        assert!(free.energy_drift < MAX_DRIFT, "{}", free.energy_drift);
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub fn run(case: &Case) -> Outcome {
         vec![0.0; stride * strands],
     );
     let wcell = WIRE_DENSITY * h;
-    let wlam = WIRE_TENSION / WIRE_DENSITY * k * k / (h * h);
+    let wlam = case.wire_tension / WIRE_DENSITY * k * k / (h * h);
     // 와이어 격자의 CFL 조건(현의 파속 ≤ h/k). 넘으면 발산하므로 계산 전에 막는다.
     assert!(
         wlam <= 1.0,
@@ -117,7 +117,63 @@ pub fn run(case: &Case) -> Outcome {
         s
     };
     let mass = STICK_EFFECTIVE_MASS_KG;
-    let (mut xp, mut x) = (-k * case.speed, 0.0);
+    if strands > 0 && case.preload_m != 0.0 {
+        // 정적 평형: 강한 감쇠를 걸어 정지할 때까지 같은 격자·같은 접촉식을 돌린다(스틱 없음).
+        // 이산 기울기 힘은 정지 상태에서 V'(η)와 같으므로 본 계산의 평형과 일치한다.
+        let (bm, bw) = (1500.0, 400.0);
+        let am = 1.0 / (1.0 + bm * k);
+        let aw = 1.0 / (1.0 + bw * k);
+        let lam_r = c2 * k * k / (h * h);
+        let (gmr, gwr) = (am * k * k / cell, aw * k * k / wcell);
+        let law = Law::wire(case, h);
+        let mut settled = false;
+        for _ in 0..(2.0 * case.fs) as usize {
+            let mut speed_max = 0.0f64;
+            for j in 1..n - 1 {
+                let (s, e) = spans[j];
+                for p in j * n + s..j * n + e {
+                    let lu = u[p - 1] + u[p + 1] + u[p - n] + u[p + n] - 4.0 * u[p];
+                    un[p] = am * (2.0 * u[p] - (1.0 - bm * k) * up[p] + lam_r * lu);
+                }
+            }
+            for t in 0..strands {
+                let r = t * stride;
+                for i in r + 1..=r + wn {
+                    let lw = w[i - 1] + w[i + 1] - 2.0 * w[i];
+                    wx[i] = aw * (2.0 * w[i] - (1.0 - bw * k) * wp[i] + wlam * lw);
+                }
+                for c in 1..=wn {
+                    let i = r + c;
+                    let node = wire_row(t) * n + wire_col(c - 1);
+                    let ep = up[node] - wp[i] + case.preload_m;
+                    let s = un[node] - wx[i] + case.preload_m - ep;
+                    let f = law.solve(ep, s, gmr + gwr);
+                    un[node] -= gmr * f;
+                    wx[i] += gwr * f;
+                    speed_max = speed_max.max((wx[i] - w[i]).abs() / k);
+                }
+            }
+            for p in 0..un.len() {
+                speed_max = speed_max.max((un[p] - u[p]).abs() / k);
+            }
+            std::mem::swap(&mut up, &mut u);
+            std::mem::swap(&mut u, &mut un);
+            std::mem::swap(&mut wp, &mut w);
+            std::mem::swap(&mut w, &mut wx);
+            if speed_max < 1e-9 {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "예압의 정적 평형이 2 s 안에 수렴하지 않았습니다");
+        // 속도 0으로 시작한다.
+        up.copy_from_slice(&u);
+        wp.copy_from_slice(&w);
+        un.fill(0.0);
+        wx.fill(0.0);
+    }
+    let start = under_tip(&u);
+    let (mut xp, mut x) = (start - k * case.speed, start);
     // 첫 스텝: 막·와이어는 정지, 스틱만 속도를 가진다.
 
     let a = 1.0 / (1.0 + b0 * k);
@@ -134,8 +190,52 @@ pub fn run(case: &Case) -> Outcome {
         contact_points: wn * strands,
         ..Default::default()
     };
-    let mut meter = EnergyMeter::new(case.speed);
+    // 와이어 양 끝은 0에 고정이고, 예압만큼 접촉 간격이 줄어 있다.
+    let energy = |u: &[f64], un: &[f64], w: &[f64], wx: &[f64], x: f64, xn: f64| {
+        // 이산 에너지. 감쇠항의 보정(-½kB1c²Q(δt-u))까지 넣어야 비증가가 성립한다.
+        let (mut kin, mut pot, mut cor) = (0.0, 0.0, 0.0);
+        for j in 1..n - 1 {
+            let (s, e) = spans[j];
+            for p in j * n + s..j * n + e {
+                let v = (un[p] - u[p]) / k;
+                kin += 0.5 * v * v;
+                let lap = |z: &[f64]| 4.0 * z[p] - z[p - 1] - z[p + 1] - z[p - n] - z[p + n];
+                let (ln, lo) = (lap(un), lap(u));
+                pot += 0.5 * c2 / (h * h) * u[p] * ln;
+                cor -= 0.5 * k * b1 * c2 / (h * h) * v * (ln - lo) / k;
+            }
+        }
+        let mut e = cell * (kin + pot + cor);
+        for t in 0..strands {
+            for c in 1..=wn {
+                let i = t * stride + c;
+                let v = (wx[i] - w[i]) / k;
+                let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
+                e += wcell * (0.5 * v * v) + 0.5 * case.wire_tension / h * w[i] * lap;
+                let node = wire_row(t) * n + wire_col(c - 1);
+                let gap = |a: f64, b: f64| law_w.potential(a - b + case.preload_m);
+                e += 0.5 * (gap(un[node], wx[i]) + gap(u[node], w[i]));
+            }
+        }
+        let v = (xn - x) / k;
+        e + 0.5 * mass * v * v
+            + 0.5 * (law_s.potential(xn - under_tip(un)) + law_s.potential(x - under_tip(u)))
+    };
+    let static_energy = if case.preload_m == 0.0 {
+        0.0
+    } else {
+        energy(&u, &u, &w, &w, start, start)
+    };
+    let mut meter = EnergyMeter::new(case.speed, static_energy);
     let mut sums = [0.0; 2];
+    if case.preload_m != 0.0 {
+        // 정지 상태에서 시작하므로 첫 가속도가 0이 되도록 부피 합을 맞춘다.
+        let mut sum = 0.0;
+        for v in &u {
+            sum += v;
+        }
+        sums = [sum, sum];
+    }
 
     for step in 0..case.steps() {
         for j in 1..n - 1 {
@@ -187,8 +287,8 @@ pub fn run(case: &Case) -> Outcome {
             for c in 1..=wn {
                 let i = r + c;
                 let node = row + wire_col(c - 1);
-                let ep = up[node] - wp[i];
-                let s = un[node] - wx[i] - ep;
+                let ep = up[node] - wp[i] + case.preload_m;
+                let s = un[node] - wx[i] + case.preload_m - ep;
                 let f = law_w.solve(ep, s, gm + gw);
                 if f != 0.0 {
                     un[node] -= gm * f;
@@ -200,35 +300,7 @@ pub fn run(case: &Case) -> Outcome {
         }
 
         if case.record_energy {
-            // 이산 에너지. 감쇠항의 보정(-½kB1c²Q(δt-u))까지 넣어야 비증가가 성립한다.
-            let (mut kin, mut pot, mut cor) = (0.0, 0.0, 0.0);
-            for j in 1..n - 1 {
-                let (s, e) = spans[j];
-                for p in j * n + s..j * n + e {
-                    let v = (un[p] - u[p]) / k;
-                    kin += 0.5 * v * v;
-                    let lap = |z: &[f64]| 4.0 * z[p] - z[p - 1] - z[p + 1] - z[p - n] - z[p + n];
-                    let (ln, lo) = (lap(&un), lap(&u));
-                    pot += 0.5 * c2 / (h * h) * u[p] * ln;
-                    cor -= 0.5 * k * b1 * c2 / (h * h) * v * (ln - lo) / k;
-                }
-            }
-            let mut e = cell * (kin + pot + cor);
-            for t in 0..strands {
-                for c in 1..=wn {
-                    let i = t * stride + c;
-                    let v = (wx[i] - w[i]) / k;
-                    let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
-                    e += wcell * (0.5 * v * v) + 0.5 * WIRE_TENSION / h * w[i] * lap;
-                    let node = wire_row(t) * n + wire_col(c - 1);
-                    e +=
-                        0.5 * (law_w.potential(un[node] - wx[i]) + law_w.potential(u[node] - w[i]));
-                }
-            }
-            let v = (xn - x) / k;
-            e += 0.5 * mass * v * v
-                + 0.5 * (law_s.potential(xn - under_tip(&un)) + law_s.potential(x - under_tip(&u)));
-            meter.add(e);
+            meter.add(energy(&u, &un, &w, &wx, x, xn));
         }
         std::mem::swap(&mut up, &mut u);
         std::mem::swap(&mut u, &mut un);

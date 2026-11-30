@@ -179,7 +179,7 @@ pub fn run(case: &Case, setup: &Setup) -> Result<Outcome, String> {
         contact_points: wires,
         ..Default::default()
     };
-    let mut meter = EnergyMeter::new(case.speed);
+    let mut meter = EnergyMeter::new(case.speed, 0.0);
     let mut v_prev: Vec<f64> = vec![0.0; volume.len()];
 
     for _ in 0..case.steps() {
