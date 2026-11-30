@@ -33,6 +33,53 @@ impl Default for Wire {
     }
 }
 
+/// 와이어에 덧붙는 실험용 물성(experiments/log.md "되살아남"). 전부 0이면 기본 모델과 비트 단위로 같다.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WireExtra {
+    /// 굽힘 강성 EI [N·m²], 양 끝 단순 지지
+    pub bending_n_m2: f64,
+    /// 진동수에 따라 커지는 감쇠 σ1 [m²/s]: 2σ1 ∂t∂xx
+    pub hf_damping_m2_s: f64,
+    /// Hunt–Crossley 접촉 손실 χ [s/m] (반발. 접선 마찰은 아니다)
+    pub contact_loss_s_m: f64,
+}
+
+/// 한 줄의 다음 변위(접촉력 제외). 굽힘과 σ1 항을 포함한다.
+struct WireStep {
+    /// 장력 계수 λ² = c²k²/h²
+    lam: f64,
+    /// 굽힘 계수 EI·k²/(ρh⁴)
+    bend: f64,
+    /// 2σ1·k/h²
+    hf: f64,
+    wb: f64,
+}
+
+impl WireStep {
+    fn stable(&self) -> bool {
+        self.lam + 4.0 * self.bend + 2.0 * self.hf <= 1.0
+    }
+
+    /// `ww`, `wp`는 양 끝이 0인 줄(길이 wn+2). 굽힘의 라플라시안은 끝에서 0(단순 지지).
+    fn advance(&self, ww: &[f64], wp: &[f64], out: &mut [f64]) {
+        let m = ww.len() - 1;
+        let lap = |z: &[f64], i: usize| {
+            if i == 0 || i == m {
+                0.0
+            } else {
+                z[i - 1] + z[i + 1] - 2.0 * z[i]
+            }
+        };
+        for i in 1..m {
+            let l = lap(ww, i);
+            let l4 = lap(ww, i - 1) + lap(ww, i + 1) - 2.0 * l;
+            let rhs = 2.0 * ww[i] - (1.0 - self.wb) * wp[i] + self.lam * l - self.bend * l4
+                + self.hf * (l - lap(wp, i));
+            out[i] = rhs / (1.0 + self.wb);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Head {
     pub tension_n_per_m: f64,
@@ -71,6 +118,10 @@ pub struct Params {
     pub wire_gap_spread_m: f64,
     /// 줄별 장력 편차의 크기(비율).
     pub wire_tension_spread: f64,
+    /// 와이어의 실험용 손실·강성(기본 0, 연주 엔진은 지원하지 않는다).
+    pub wire_extra: WireExtra,
+    /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
+    pub record_wires: bool,
     pub damping: bool,
     pub record_energy: bool,
 }
@@ -109,6 +160,8 @@ impl Default for Params {
             wire_preload_m: 0.0,
             wire_gap_spread_m: 0.0,
             wire_tension_spread: 0.0,
+            wire_extra: WireExtra::default(),
+            record_wires: false,
             damping: true,
             record_energy: false,
         }
@@ -136,6 +189,10 @@ pub struct Output {
     pub strike_force: Vec<f64>,
     /// 와이어 20줄의 접촉력 합 [N]
     pub wire_force: Vec<f64>,
+    /// `record_wires`: 스텝마다 줄 순서로 이어 붙인 줄별 접촉력 [N]
+    pub strand_force: Vec<f64>,
+    /// `record_wires`: 와이어 운동 + 장력 + 굽힘 에너지 [J] (접촉 퍼텐셜 제외)
+    pub wire_energy: Vec<f64>,
     pub energy_drift: f64,
     pub max_step_increase: f64,
     pub diverged: bool,
@@ -494,6 +551,27 @@ impl Membrane {
     }
 }
 
+/// 한 줄의 운동 + 장력 + 굽힘 에너지. `hf`는 후진 차분 감쇠가 질량에 주는 보정이다.
+fn wire_energy(ww: &[f64], wx: &[f64], wcell: f64, lam: f64, bend: f64, hf: f64, k: f64) -> f64 {
+    let m = ww.len() - 1;
+    let unit = wcell / (k * k);
+    let mut e = 0.0;
+    let mut lap_now = 0.0;
+    let mut lap_next = 0.0;
+    for i in 0..m {
+        let (dn, dx) = (ww[i + 1] - ww[i], wx[i + 1] - wx[i]);
+        // 후진 차분 σ1은 질량을 (1 + hf/2·δxx)로 바꾼다.
+        let dv = dx - dn;
+        e += 0.5 * unit * (lam * dn * dx - 0.5 * hf * dv * dv);
+        if i > 0 {
+            let v = wx[i] - ww[i];
+            e += 0.5 * unit * (v * v + bend * (dn - lap_now) * (dx - lap_next));
+        }
+        (lap_now, lap_next) = (dn, dx);
+    }
+    e
+}
+
 /// 굽힘 모드의 도약 계수 (1/(1+ζωk), (ωk)²)
 fn mode_coefficients(hz: f64, k: f64, damping: bool) -> (f64, f64) {
     let w = 2.0 * PI * hz;
@@ -582,6 +660,35 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         }
     }
     let wcell = w.density_kg_m * h;
+    let extra = p.wire_extra;
+    let has_extra = extra != WireExtra::default();
+    if has_extra && preload.iter().any(|d| *d != 0.0) {
+        return Err("와이어 실험 물성은 예압과 함께 쓸 수 없습니다".into());
+    }
+    let bend = extra.bending_n_m2 / w.density_kg_m * k * k / (h * h * h * h);
+    let sigma1 = if p.damping {
+        extra.hf_damping_m2_s
+    } else {
+        0.0
+    };
+    let chi = if p.damping {
+        extra.contact_loss_s_m
+    } else {
+        0.0
+    };
+    let hf = 2.0 * sigma1 * k / (h * h);
+    let wire_steps: Vec<WireStep> = wlam
+        .iter()
+        .map(|lam| WireStep {
+            lam: *lam,
+            bend,
+            hf,
+            wb,
+        })
+        .collect();
+    if wire_steps.iter().any(|s| !s.stable()) {
+        return Err("와이어 CFL 위반(굽힘·감쇠 포함)".into());
+    }
     let gw = k * k / wcell / (1.0 + wb);
     let law_w = Law(w.stiffness_line * h);
     let law_s = Law(p.contact_stiffness);
@@ -768,6 +875,11 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         }
         for (t, lam) in wlam.iter().enumerate() {
             let r = t * stride;
+            if has_extra {
+                let row = r..r + stride;
+                wire_steps[t].advance(&ww[row.clone()], &wp[row.clone()], &mut wx[row]);
+                continue;
+            }
             for i in r + 1..=r + wn {
                 let lw = ww[i - 1] + ww[i + 1] - 2.0 * ww[i];
                 wx[i] = (2.0 * ww[i] - (1.0 - wb) * wp[i] + lam * lw) / (1.0 + wb);
@@ -840,12 +952,23 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         for (t, offset) in preload.iter().enumerate() {
             let r = t * stride;
             let row = row_of(t) * n;
+            let mut strand_total = 0.0;
             for c in 1..=wn {
                 let i = r + c;
                 let node = row + col_of(c - 1);
                 let e = resonant.up[node] - wp[i] + offset;
                 let s = resonant.un[node] - wx[i] + offset - e;
-                let f = law_w.solve(e, s, resonant.gain + gw);
+                let g = resonant.gain + gw;
+                let f = if chi == 0.0 {
+                    law_w.solve(e, s, g)
+                } else {
+                    // f = F(s) + c·s, c = χK[e₀]^1.5/2k (현재 관통 e₀). s = s_free - g·f 를 F만 남겨 푼다.
+                    let c = chi * law_w.force(resonant.u[node] - ww[i] + offset) / (2.0 * k);
+                    let d = 1.0 / (1.0 + g * c);
+                    let cons = law_w.solve(e, s * d, g * d);
+                    cons + c * (s * d - g * d * cons)
+                };
+                strand_total += f;
                 if f != 0.0 {
                     resonant.un[node] -= resonant.gain * f;
                     wx[i] += gw * f;
@@ -854,9 +977,20 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                     out.peak_wire_force = out.peak_wire_force.max(f);
                 }
             }
+            if p.record_wires {
+                out.strand_force.push(strand_total);
+            }
         }
 
         out.wire_force.push(wire_total);
+        if p.record_wires {
+            let mut e = 0.0;
+            for (t, lam) in wlam.iter().enumerate() {
+                let row = t * stride..(t + 1) * stride;
+                e += wire_energy(&ww[row.clone()], &wx[row], wcell, *lam, bend, 0.0, k);
+            }
+            out.wire_energy.push(e);
+        }
         if p.record_energy {
             let mut e = batter.kinetic_and_potential(c2b, b1, k)
                 + resonant.kinetic_and_potential(c2r, b1, k);
@@ -868,11 +1002,17 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
             let dv_new = batter.node_sum(&batter.un) - resonant.node_sum(&resonant.un) - static_dv;
             e += 0.5 * air * dv * dv_new;
             for t in 0..strands {
+                if has_extra {
+                    let row = t * stride..(t + 1) * stride;
+                    e += wire_energy(&ww[row.clone()], &wx[row], wcell, wlam[t], bend, hf, k);
+                }
                 for c in 1..=wn {
                     let i = t * stride + c;
-                    let v = (wx[i] - ww[i]) / k;
-                    let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
-                    e += wcell * 0.5 * v * v + 0.5 * wlam[t] * wcell / (k * k) * ww[i] * lap;
+                    if !has_extra {
+                        let v = (wx[i] - ww[i]) / k;
+                        let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
+                        e += wcell * 0.5 * v * v + 0.5 * wlam[t] * wcell / (k * k) * ww[i] * lap;
+                    }
                     let node = row_of(t) * n + col_of(c - 1);
                     e += 0.5
                         * (law_w.potential(resonant.un[node] - wx[i] + preload[t])
@@ -975,6 +1115,82 @@ mod tests {
         out[14_100..14_580]
             .iter()
             .fold(0.0f64, |a, v| a.max(v.abs()))
+    }
+
+    /// 한 줄의 정현 모드(단순 지지)가 이산 이론값의 진동수와 감쇠율을 따른다.
+    #[test]
+    fn wire_modes_follow_bending_and_damping_theory() {
+        let nodes = 63usize;
+        for (bend, hf, wb) in [(0.1, 0.0, 0.0), (0.0, 0.05, 1e-4), (0.08, 0.03, 1e-4)] {
+            let step = WireStep {
+                lam: 0.02,
+                bend,
+                hf,
+                wb,
+            };
+            assert!(step.stable());
+            for mode in [1usize, 5, 20, 40] {
+                let shape = |i: usize| sin(mode as f64 * PI * i as f64 / (nodes + 1) as f64);
+                let m2 = 2.0 - 2.0 * cos(mode as f64 * PI / (nodes + 1) as f64);
+                // w⁺(1+wb) = (2 - λm² - bm⁴ - hf·m²)w - (1 - wb - hf·m²)w⁻
+                let a = 2.0 - 0.02 * m2 - bend * m2 * m2 - hf * m2;
+                let b = 1.0 - wb - hf * m2;
+                let (mut now, mut before): (Vec<f64>, Vec<f64>) = (
+                    (0..nodes + 2).map(shape).collect(),
+                    (0..nodes + 2).map(shape).collect(),
+                );
+                now[nodes + 1] = 0.0;
+                before[nodes + 1] = 0.0;
+                let mut x = (1.0, 1.0);
+                for _ in 0..500 {
+                    let mut next = vec![0.0; nodes + 2];
+                    step.advance(&now, &before, &mut next);
+                    before = now;
+                    now = next;
+                    x = ((a * x.0 - b * x.1) / (1.0 + wb), x.0);
+                }
+                for (i, v) in now.iter().enumerate().take(nodes + 1).skip(1) {
+                    assert!((v - x.0 * shape(i)).abs() < 1e-9, "{mode} {i}");
+                }
+            }
+        }
+    }
+
+    /// 물성(T, EI, μ, σ0, σ1)에서 직접 계산한 연속 이론: e^{-(σ0+σ1K²)t}·cos(ωt), ω² = (TK² + EI·K⁴)/μ - σ²
+    #[test]
+    fn wire_modes_match_the_continuous_beam() {
+        use crate::math::exp;
+        let (nodes, k, length) = (255usize, 1.0 / 192_000.0, 0.33);
+        let (tension, mu, ei, s0, s1) = (5.0, 3e-3, 1.4e-5, 20.0, 1e-2);
+        let h = length / (nodes + 1) as f64;
+        let step = WireStep {
+            lam: tension / mu * k * k / (h * h),
+            bend: ei / mu * k * k / (h * h * h * h),
+            hf: 2.0 * s1 * k / (h * h),
+            wb: s0 * k,
+        };
+        assert!(step.stable());
+        for mode in [1usize, 4, 10] {
+            let wave = mode as f64 * PI / length;
+            let sigma = s0 + s1 * wave * wave;
+            let omega =
+                sqrt((tension * wave * wave + ei * wave * wave * wave * wave) / mu - sigma * sigma);
+            let shape = |i: usize, t: f64| {
+                let x = wave * h * i as f64;
+                exp(-sigma * t) * cos(omega * t) * if i > nodes { 0.0 } else { sin(x) }
+            };
+            let mut before: Vec<f64> = (0..nodes + 2).map(|i| shape(i, 0.0)).collect();
+            let mut now: Vec<f64> = (0..nodes + 2).map(|i| shape(i, k)).collect();
+            for n in 2..2000 {
+                let mut next = vec![0.0; nodes + 2];
+                step.advance(&now, &before, &mut next);
+                (before, now) = (now, next);
+                let t = n as f64 * k;
+                let center = nodes.div_ceil(2) / mode.max(1);
+                let error = (now[center] - shape(center, t)).abs();
+                assert!(error < 0.02, "모드 {mode} 스텝 {n}: {error}");
+            }
+        }
     }
 
     /// 등록 기준 O2와 그 절대값: 먼 관측점의 피스톤 음압 ρω²a²/(2r)·2J1(x)/x, x = ka sinθ

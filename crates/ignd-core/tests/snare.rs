@@ -347,3 +347,40 @@ fn dry_radiation_matches_low_frequency_monopole() {
         assert!((0.94..=1.01).contains(&ratio), "크기 비율 {ratio}");
     }
 }
+
+fn extra_wires(damping: bool) -> Params {
+    Params {
+        fs: 96_000.0,
+        damping,
+        wire_extra: ignd_core::snare::WireExtra {
+            bending_n_m2: 1.4e-4,
+            hf_damping_m2_s: 1e-2,
+            contact_loss_s_m: 1.0,
+        },
+        ..Params::default()
+    }
+}
+
+#[test]
+fn wire_extra_energy_is_conserved_short() {
+    check_energy_of(extra_wires(true), 0.01, &[5.0]);
+}
+
+#[test]
+#[ignore = "되살아남 실험의 안정성 전체(0.12 s), --release로 실행"]
+fn wire_extra_energy_is_conserved_full() {
+    check_energy_of(extra_wires(true), 0.12, &[1.0, 5.0, 15.0, 30.0]);
+}
+
+#[test]
+fn wire_extra_rejects_preload_and_unstable_grid() {
+    let base = extra_wires(true);
+    assert!(simulate(&Params {
+        wire_preload_m: 1e-3,
+        ..base
+    })
+    .is_err());
+    let mut stiff = base;
+    stiff.wire_extra.bending_n_m2 = 1.0;
+    assert!(simulate(&stiff).is_err());
+}

@@ -141,8 +141,16 @@ impl Lever {
 }
 
 pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
-    if p.stick_bending || p.tension_modulation != 0.0 || p.tension_headroom != 1.0 {
-        return Err("실험 옵션(스틱 굽힘, 장력 변조)은 연주에서 지원하지 않습니다".into());
+    if p.stick_bending
+        || p.tension_modulation != 0.0
+        || p.tension_headroom != 1.0
+        || p.wire_extra != crate::snare::WireExtra::default()
+        || p.record_wires
+    {
+        return Err(
+            "실험 옵션(스틱 굽힘, 장력 변조, 와이어 추가 물성·기록)은 연주에서 지원하지 않습니다"
+                .into(),
+        );
     }
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
