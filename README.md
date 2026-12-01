@@ -6,18 +6,19 @@
 
 **소리는 아직 스네어라고 할 수 없습니다.** 물리 구현은 동작하고 시험을 통과하지만, 소리는 미해결 연구 항목입니다.
 
-| 구성 | 청취 의견 (한 사람) | 어디서 쓰나 |
+| 구성 | 청취 의견 (한 사람, 원문) | 어디서 쓰나 |
 |---|---|---|
-| 기본값 (`ignd render`) | "그냥 고무줄로 드럼 막 치는 느낌" | CLI |
-| 연구용 구성 | "완전 좋진않은데 스네어 많이 비슷해졌네" | 실험 예제 (CLI에는 아직 없음) |
+| 기본값 (`ignd render`) | "그냥 고무줄로 드럼 막 치는 느낌인디;" | CLI |
+| 촘촘한 공기의 믹스 (P1·Q1) | "오? 5번이 최고다", "이게 완전 좋진않은데 스네어 많이 비슷해졌네" | 실험 예제 (한 타에 약 2분) |
+| 연구용 구성 (`Sci`, 성긴 공기) | "그나마 고르자면 … 뮤트가 안된느낌이네" | 실험 예제 (한 타에 약 12초) |
 
-연구용 구성은 기본값에 채택하지 않았습니다. 게이트 통과는 기획서의 수치 기준으로만 판정하고, 귀의 의견만으로 통과시키지 않기 때문입니다.
+연구용 구성은 촘촘한 공기와 성긴 공기의 선호가 갈리지 않아(세 판에서 하나씩) 빠른 쪽을 고른 것이며, 소리가 더 좋다는 뜻이 아닙니다. 기본값에 채택하지 않았습니다. 게이트 통과는 기획서의 수치 기준으로만 판정하고, 귀의 의견만으로 통과시키지 않기 때문입니다.
 
 | 게이트 | 내용 | 상태 |
 |---|---|---|
 | G0 | 단일 막, `render`·`diagnose` | 구현됨(기준 출력과 시험 있음) |
-| G0.5 | 솔버 비교 | 완료. 2D FDTD를 메인 솔버로 채택 |
-| G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 소리는 연구 중 |
+| G0.5 | 솔버 비교 | 2D FDTD를 메인 솔버로 채택. 단일 스레드 프리뷰 예산(2 s)은 불합격이고 기획서 12절의 fallback으로 정함 |
+| G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 클릭 Guard는 첫 설계가 실패해 다시 등록한 기준으로 통과. 와이어의 마찰은 없음. 소리는 연구 중 |
 | G1.5 이후 | 패드 UI, 보정, 공간·마이크, 풀 킷 | 시작 전 |
 
 전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
@@ -28,8 +29,8 @@ Rust stable이 필요합니다.
 
 ```sh
 cargo build --release
-./target/release/ignd render examples/snare_14x5_5_roll.json -o roll.wav
-./target/release/ignd diagnose roll.wav
+./target/release/ignd render examples/snare_14x5_5_roll.json -o target/roll.wav
+./target/release/ignd diagnose target/roll.wav
 ```
 
 - 출력은 48 kHz 24-bit WAV와 같은 이름의 `.manifest.json`(설정, 근사 목록, 구현하지 않은 것, 진단 값)입니다.
@@ -43,6 +44,7 @@ cargo build --release
   "schema_version": "0.2-g1",
   "mode": "realistic",
   "instrument": {
+    "id": "snare-14x5.5",
     "type": "membrane.snare",
     "diameter_m": 0.3556,
     "depth_m": 0.1397,
@@ -79,10 +81,10 @@ cargo build --release
 
 ## 연구용 구성 듣기
 
-지금 가장 좋은 의견을 받은 구성(이름 `Sci`)은 다음과 같습니다.
+연구용 구성(이름 `Sci`)은 다음과 같습니다. 가장 좋은 의견을 받은 것은 이 구성이 아니라 더 느린 촘촘한 공기의 믹스입니다.
 
-- 두 막 장력 × 1.3694 (녹음의 음높이 193 Hz에 맞춤)
-- 막 손실을 문헌 값으로 (σ0 20 /s, σ1 5e-4 m²/s)
+- 두 막 장력 × 1.3694 (촘촘한 공기에서 녹음의 음높이 193 Hz에 맞춘 값. `Sci`의 윗마이크는 조건에 따라 196, 196, 223 Hz)
+- 막 손실을 문헌의 시뮬레이션 값으로 (σ0 20 /s, σ1 5e-4 m²/s)
 - 성긴 3차원 바깥 공기와 점성 손실, 안쪽은 균일 공동
 - 출력은 가상 근접 마이크의 믹스: 윗마이크 − 아랫마이크 (막에서 5 cm)
 
@@ -109,9 +111,10 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 
 1. **와이어는 거의 동시에 돌아와 막을 때립니다.** 그래서 고역이 약 11 ms 간격의 줄무늬가 됩니다. 막의 고역 손실을 문헌 값으로 낮추면 이어진 잡음으로 바뀝니다. 처음 쓴 값은 문헌의 한 값보다 14–45배 컸습니다.
 2. **바깥 공기가 몸통을 정합니다.** 공기 부하를 넣으면 가장 큰 봉우리가 245 Hz에서 182 Hz로 내려갑니다.
-3. **어디서 듣는지가 재질만큼 중요합니다.** 축상 1 m에서 두 막을 더하면 저음이 지워집니다. 가상 근접 마이크의 믹스는 순서를 섞은 청취 세 판에서 모두 뽑혔습니다(우연 확률 1/27).
-4. **와이어 끝 조건과 줄별 장력 편차는 들리지 않습니다.** 셋 중 다른 하나 찾기 18문항에서 구별하지 못했습니다. 공기 모델의 차이는 모두 구별했습니다.
-5. **남은 차이:** 세게 치든 여리게 치든 음색이 거의 같습니다. 500–1000 Hz 배음이 참조 녹음보다 오래 울립니다("뮤트가 안 된 느낌"). 참조 녹음이 드럼 한 대뿐이라 모델의 결함인지 그 드럼의 세팅인지 아직 가르지 못했습니다.
+3. **어디서 듣는지가 재질만큼 중요합니다.** 축상 1 m에서 두 막을 더하면 저음이 지워집니다. 가상 근접 마이크의 믹스는 순서를 섞은 청취 세 판에서 모두 뽑혔습니다(우연 확률 1/27, 한 사람, 촘촘한 공기).
+4. **와이어 끝 조건과 줄별 장력 편차는 들리지 않습니다.** 셋 중 다른 하나 찾기 18문항에서 둘 다 세 문항 중 하나도 맞히지 못했습니다(함께 뺀 것은 세 문항 중 하나를 맞혔습니다). 공기 모델의 차이는 모두 구별했습니다. 구별된다는 것은 더 좋다는 뜻이 아닙니다.
+5. **"뮤트가 안 된 느낌"은 드럼의 세팅으로 보입니다.** 500–1000 Hz 배음이 처음 참조한 드럼(DRSKit)보다 오래 울리지만, DRSKit은 네 대 중 가장 빨리 죽는 드럼입니다. 다른 세 대(AVL Drumkits)는 연구용 구성보다 더 오래 울리고 촘촘한 공기와는 앞뒤로 섞입니다. 네 대의 범위에서 연구용 구성은 안이고 촘촘한 공기는 한 값이 더 빠릅니다. 그래서 뮤트는 연주자가 고르는 기능으로 두고 새 물리를 더하지 않았습니다.
+6. **남은 차이:** 세게 치든 여리게 치든 음색이 거의 같습니다. 어느 등록 기준도 이 세기 의존을 넘지 못했습니다.
 
 원본 기록은 `experiments/log.md`(사전 등록, 결과, 정정을 시간순으로), 길잡이는 `experiments/RESEARCH.md`입니다. 숫자가 다르면 `log.md`가 맞습니다.
 
@@ -141,10 +144,10 @@ cargo test --release --workspace -- --ignored
 
 ## 참조 자료
 
-- 참조 녹음: DrumGizmo DRSKit 2.1 (CC-BY-4.0). 저장소에 포함하지 않으며 `reference-data/drskit/`에 직접 내려받아 둡니다.
+- 참조 녹음: DrumGizmo DRSKit 2.1 (CC-BY-4.0)은 `reference-data/drskit/`에, AVL Drumkits의 스네어 샘플(CC-BY-SA 3.0, `studiorack/avl-drumkits`)은 `reference-data/avl/`에 직접 내려받아 둡니다(저장소에 포함하지 않음).
 - A. Torin, B. Hamilton, S. Bilbao, "An energy conserving finite difference scheme for the simulation of collisions in snare drums", DAFx-14 (2014)
 - S. Bilbao, A. Torin, V. Chatziioannou, "Numerical modeling of collisions in musical instruments", arXiv:1405.2589
-- A. Torin, M. Newton, "Collisions in drum membranes: a preliminary study on a simplified system", ISMA 2014 (막 손실 값의 출처. 염소가죽 보드란의 값이며 마일러 스네어 막의 값이 아님)
+- A. Torin, M. Newton, "Collisions in drum membranes: a preliminary study on a simplified system", ISMA 2014 (막 손실 값의 출처. 저자들이 마일러 막으로 가정해 시뮬레이션에 넣은 값이며 측정값이 아님)
 
 ## 라이선스
 

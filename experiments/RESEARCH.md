@@ -1,11 +1,15 @@
-# 연구 기록 색인 (2026-12-01)
+# 연구 기록 색인 (2026-12-02)
 
 원본 기록은 `experiments/log.md`(사전 등록·결과·정정이 시간순). 이 문서는 길잡이일 뿐이고 숫자가 다르면 log.md가 맞다.
 
 ## 지금의 결론
 
 - **소리: 아직 스네어라고 할 수 없다(미해결).** 2026-12-01의 마지막 의견(7단계 나까지 들은 뒤, 원문): "이게 완전 좋진않은데 스네어 많이 비슷해졌네". 그 전(1단계 C)은 "흠 여전히 스네어같이 들리지는 않네".
-- **가장 좋은 의견을 받은 구성(2026-12-01, 채택 아님):** 4단계 재질(막 손실 문헌 값, 끝 부착, 장력 편차 0.2) + 안팎 3차원 공기 + 점성 + 가상 윗마이크 − 아랫마이크(6단계 P1 믹스). 숫자 기준은 미달(윗 7/11, 아래 4/11).
+- **연구용 구성(정리 1b·1c 뒤, 채택 아님) = `Sci`:** 두 막 장력 × 1.3694 + 막 손실 문헌의 시뮬레이션 값 + 성긴 8층 바깥 공기(반 칸 질량) + 안쪽 균일 공동 + 점성 + 가상 윗마이크 − 아랫마이크. 끝 고정, 장력 편차 0, 간격 0. 0.42 s에 약 12 s.
+  1c에서 S / Sc / Sci가 하나씩 뽑혀 등록한 규칙(싼 쪽)이 고른 것이고 **더 좋다는 증거가 아니다.** 선택을 다시 물어야 할 수 있다.
+  **정리 3:** Sci의 빠른 중간 배음 감쇠는 격자(0.2 dB)가 아니라 **안쪽 균일 공동**(3.5 dB)에서 온다. Sc(안쪽 3차원, 성긴 8층)는 같은 약 12 s에 S와 0.2 dB 안이라 다시 묻는다면 Sc 대 S다.
+- **가장 좋은 의견을 받은 것은 Sci가 아니다.** 촘촘한 공기의 P1 믹스("오? 5번이 최고다")와 Q1 믹스가 든 판("완전 좋진않은데 스네어 많이 비슷해졌네")이다. Sci가 든 파일의 의견은 1c의 "그나마 고르자면 … 뮤트가 안된느낌이네"와 진단 파일의 "둘다 병신같은데"다.
+- **뮤트된 느낌(정리 2):** DRSKit이 드럼 네 대 중 가장 빨리 죽는 드럼이고 AVL 세 대는 Sci보다 오래 울린다(S와는 앞뒤로 섞임). Sci는 네 대의 범위 안, S는 한 값(1–2k @100 ms)이 더 빨라서 밖. "모델이 더 오래 울린다"는 드럼 한 대와의 비교였다. 뮤트는 SN-09로 둔다.
 - 물리 구현(G1 등록 기준): 클릭 Guard의 첫 설계(F3)만 실패로 남고 F3b로 다시 등록해 통과했다. 기획서 4.3의 접선 마찰은 없다
   (굽힘 강성·접촉 손실은 실험 옵션으로만 있고 기본값은 끔).
 - 속도: 프리뷰 예산(2 s)은 G0.5의 단일 스레드 조건에서 불합격(12절 fallback으로 채택). 바깥 공기를 넣은 후보들은 모두 초과(불합격).
@@ -72,6 +76,8 @@
 | 음높이 정렬(7단계 나, 두 막 장력 × 1.3694) | 등록 기준 미달(윗 8/11, 아래 3/11). f_peak을 빼면 윗 7 → 7, 아래 4 → 2 | "7단계 나" |
 | 세기에 따른 변화: 장력 변조 η, 중력 처짐(8단계) | 통과 0/8. 장력 변조만 hf_drop의 방향이 녹음과 같음(+2.3, 선 +4), 처짐은 반대 방향. 여린 타격에서 고역이 오래 남는 것을 못 만듦 | "8단계" |
 | 빼기 시험(정리 1, 1b, 1c) | 끝 부착과 장력 편차는 안 들림(뺀다), 안쪽 공기·성긴 공기는 들림. 연구용 구성 = Sci(12 s). 남은 것: 500–1k가 녹음보다 오래 울림(사후 관찰, "뮤트") | "정리 1" |
+| S 대 Sci의 차이의 원인(정리 3, 층 6–22 + 안쪽 3차원 + 벽 질량) | 격자 0.2 dB, 안쪽 공기 3.5 dB, 벽 질량 −0.2 dB. 격자는 22층에서 수렴 | "정리 3" |
+| 실제 드럼 네 대의 중간 배음 감쇠(정리 2) | Sci 범위 안, S는 더 빨리 주는 쪽으로 한 값 밖. DRSKit이 가장 뮤트됨. 새 물리를 더하지 않음 | "정리 2" |
 | 막에 붙인 뮤트젤(9단계, 4 g, 가장자리 한 개, 탄성은 가정) | 숫자의 효과 작음(500–1k가 50 ms에 1 dB), 청취는 log.md | "9단계" |
 | 와이어 간격(편차 s 10–100 µm, 처짐 20–320 µm) | 2단계 실패: lf − hf 최대 +6.1(선 +8), 이웃 통과 없음 | "2단계" |
 | 싼 바깥 공기(1단계) | 실패: 첫 방법 V1, B는 V2·V4와 body_mid·**종소리 결함**, C는 V4와 body_mid(nd 8만 V1–V3·V5 통과) | "1단계" |
@@ -109,9 +115,9 @@
 
 - 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(무시 14건은 `-- --ignored`).
 - 실험 실행: `cargo run --release -p ignd-cli --example <이름>`, 이름은 g1_snare, g1_offaxis, g1_stick_wire, g1_contact, g1_checks, g1_tension,
-  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분), g1_stage6(14분), g1_stage7(stage7_tune.py가 부름), g1_stage8(12분), g1_ablate(빼기 시험), g1_stage9(7분). 결과는 `target/out/`(git 밖).
+  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분), g1_stage6(14분), g1_stage7(stage7_tune.py가 부름), g1_stage8(12분), g1_ablate(빼기 시험), g1_stage9(7분), g1_layers(4분). 결과는 `target/out/`(git 밖).
 - 판정 도구: `python3 -I experiments/tools/<이름>.py`(attack_metrics, split_checks, forced_report, wire_init_report, revival_report, air_report,
-  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stage6_report, stage7_report, stage8_report, strength, decay, stage9_report, ablate_score, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
+  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stage6_report, stage7_report, stage8_report, strength, decay, stage9_report, real_drums, layers_report, ablate_score, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
 - `experiments/tools/adhoc/`은 임시 폴더에서 쓴 스크립트의 사본이다(경로만 상대 경로로 바꿈, 정리되지 않음, 이미 지운 파일을 읽는 것이 있음).
   `rust/hash.rs`와 `hash_expected.txt`가 기본값 비트 일치 확인이다. `mut*.py`는 변이 시험이다.
 - `experiments/notes/`: 외부 검토 질문지와 답, 듣는 모델에 물은 질문·답·정답, 청취 파일의 sha256. 청취 파일 자체는 `target/out/`에만 있고
@@ -131,3 +137,4 @@
 - 8단계와 Fable의 세 번째 검토, 사용자의 결정(규칙 나누기, Dry 그대로)은 `4c56cb4` 다음 커밋에 들어 있다.
 - 정리 1·1b·1c(빼기 시험)와 "뮤트" 관찰은 `a733fa5` 다음 커밋에 들어 있다.
 - 9단계(뮤트젤)와 중간 배음 진단은 `02c771f` 다음 커밋에 들어 있다. 연구용 구성(S 대 Sci)은 아직 다시 묻지 않았다(1c의 선택 규칙이 싼 쪽에 유리했다는 의심).
+- README 정정, 정리 2(실제 드럼 네 대), 정리 3(S 대 Sci)은 `7b887f7` 다음 커밋에 들어 있다. AVL 파일은 저장소에 넣지 않았다(`reference-data/avl/`).
