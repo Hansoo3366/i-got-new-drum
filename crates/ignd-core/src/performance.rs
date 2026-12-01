@@ -150,6 +150,7 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         || p.wire_ends_on_head
         || p.head_loss.is_some()
         || p.air_viscosity_m != 0.0
+        || p.gel.is_some()
         || p.air_volume.is_some()
     {
         return Err(

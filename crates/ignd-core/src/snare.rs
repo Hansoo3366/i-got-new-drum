@@ -81,6 +81,103 @@ impl WireStep {
     }
 }
 
+/// 막에 붙인 얇은 점탄성 조각(뮤트젤). 막 위의 원판 안 노드마다 질량·스프링·댐퍼로 이어진다(실험용).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gel {
+    /// 중심 (x, y) [m], 막 중심 기준
+    pub center_m: [f64; 2],
+    pub mass_kg: f64,
+    pub area_m2: f64,
+    /// 두께 방향 공진 [Hz] (K = m(2πf)²)과 감쇠비
+    pub resonance_hz: f64,
+    pub damping_ratio: f64,
+}
+
+/// 조각 노드의 상태와 계수
+struct GelPatch {
+    nodes: Vec<usize>,
+    /// 노드당 질량, 강성, 댐퍼(=2ζ√(KM)) [kg, N/m, N·s/m]
+    m: f64,
+    kappa: f64,
+    c: f64,
+    /// 조각 변위 w^{n-1}, w^n, w^{n+1}
+    w: [Vec<f64>; 3],
+}
+
+impl GelPatch {
+    /// 원판 안의 막 노드에 조각을 나눈다. `stiffness_share`: 막 안정 여유에서 쓰는 몫(k²K(1/m + 1/M)/4의 최댓값).
+    fn new(gel: &Gel, batter: &Membrane, damping: bool, k: f64) -> Result<(Self, f64), String> {
+        let radius = sqrt(gel.area_m2 / PI);
+        let nodes: Vec<usize> = batter
+            .positions()
+            .into_iter()
+            .filter(|(_, x, y)| {
+                let (dx, dy) = (x - gel.center_m[0], y - gel.center_m[1]);
+                dx * dx + dy * dy <= radius * radius
+            })
+            .map(|(q, _, _)| q)
+            .collect();
+        if nodes.is_empty() || !(gel.mass_kg > 0.0 && gel.resonance_hz > 0.0 && gel.area_m2 > 0.0) {
+            return Err("뮤트젤이 막에 닿지 않거나 값이 올바르지 않습니다".into());
+        }
+        let n = nodes.len() as f64;
+        let m = gel.mass_kg / n;
+        let w0 = 2.0 * PI * gel.resonance_hz;
+        let kappa = m * w0 * w0;
+        let c = if damping {
+            2.0 * gel.damping_ratio * m * w0
+        } else {
+            0.0
+        };
+        let share = 0.25 * k * k * kappa * (1.0 / m + 1.0 / batter.cell);
+        let zeros = vec![0.0; nodes.len()];
+        Ok((
+            GelPatch {
+                nodes,
+                m,
+                kappa,
+                c,
+                w: [zeros.clone(), zeros.clone(), zeros],
+            },
+            share,
+        ))
+    }
+
+    /// 막의 un을 고치고 조각의 w^{n+1}을 정한다(막에는 힘 +F, 조각에는 −F).
+    fn step(&mut self, batter: &mut Membrane, k: f64) {
+        let gain = batter.gain;
+        let (kk, m, kappa, c) = (k * k, self.m, self.kappa, self.c);
+        let half = c / (2.0 * k);
+        let GelPatch { nodes, w, .. } = self;
+        let [w0, w1, w2] = w;
+        for (i, q) in nodes.iter().enumerate() {
+            let dn = w1[i] - batter.u[*q];
+            let dp = w0[i] - batter.up[*q];
+            let wf = 2.0 * w1[i] - w0[i];
+            let d = wf - batter.un[*q];
+            let f = (kappa * dn + half * (d - dp)) / (1.0 + half * (kk / m + gain));
+            batter.un[*q] += gain * f;
+            w2[i] = wf - kk / m * f;
+        }
+    }
+
+    fn swap(&mut self) {
+        self.w.rotate_left(1);
+    }
+
+    /// ½m ẇ² + ½K d^n d^{n+1}, d = w − u (step 뒤, swap 전)
+    fn energy(&self, batter: &Membrane, k: f64) -> f64 {
+        let mut e = 0.0;
+        for (i, q) in self.nodes.iter().enumerate() {
+            let v = (self.w[2][i] - self.w[1][i]) / k;
+            let d0 = self.w[1][i] - batter.u[*q];
+            let d1 = self.w[2][i] - batter.un[*q];
+            e += 0.5 * self.m * v * v + 0.5 * self.kappa * d0 * d1;
+        }
+        e
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Head {
     pub tension_n_per_m: f64,
@@ -127,6 +224,8 @@ pub struct Params {
     pub head_loss: Option<(f64, f64)>,
     /// 3차원 공기의 점성 손실 σ [m](`air_volume`과 함께). 실험용, 기본 0.
     pub air_viscosity_m: f64,
+    /// 윗막의 한 곳에 붙인 뮤트젤. 실험용, 기본 없음(`air_volume` 필요).
+    pub gel: Option<Gel>,
     /// 와이어의 실험용 손실·강성(기본 0, 연주 엔진은 지원하지 않는다).
     pub wire_extra: WireExtra,
     /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
@@ -175,6 +274,7 @@ impl Default for Params {
             wire_ends_on_head: false,
             head_loss: None,
             air_viscosity_m: 0.0,
+            gel: None,
             wire_extra: WireExtra::default(),
             record_wires: false,
             air_volume: None,
@@ -990,6 +1090,22 @@ fn run(
     for a in mode_a.iter().take(mode_count) {
         tip_gain += gq * a;
     }
+    // 뮤트젤: 3차원 공기(막의 안정 여유 2%)가 있어야 하고 타격 원판과 겹치지 않아야 한다.
+    let mut gel_share = 0.0;
+    let mut gel = match &p.gel {
+        None => None,
+        Some(g) => {
+            if p.air_volume.is_none() || p.tension_modulation != 0.0 {
+                return Err("뮤트젤은 3차원 공기에서만, 장력 변조 없이 쓸 수 있습니다".into());
+            }
+            let (patch, share) = GelPatch::new(g, &batter, p.damping, k)?;
+            if patch.nodes.iter().any(|q| disc.iter().any(|(d, _)| d == q)) {
+                return Err("뮤트젤이 타격점과 겹칩니다".into());
+            }
+            gel_share = share;
+            Some(patch)
+        }
+    };
     let uniform = p.air && !p.air_volume.is_some_and(|a| a.inside);
     let air = if uniform { air_stiffness(p) } else { 0.0 };
     let mut volume_air = match p.air_volume {
@@ -1008,7 +1124,7 @@ fn run(
                 .batter
                 .area_density_kg_m2
                 .min(p.resonant.area_density_kg_m2);
-            if layer / light > HEAD_HEADROOM - 1.0 {
+            if layer / light + gel_share > HEAD_HEADROOM - 1.0 {
                 return Err("막이 가벼워 3차원 공기와 안정하게 결합할 수 없습니다".into());
             }
             let (bn, rn) = (batter.positions(), resonant.positions());
@@ -1065,6 +1181,9 @@ fn run(
         if let Some(a) = &volume_air {
             let (bg, rg) = (batter.gain, resonant.gain);
             a.push((&mut batter.un, bg), (&mut resonant.un, rg));
+        }
+        if let Some(g) = &mut gel {
+            g.step(&mut batter, k);
         }
         for (t, lam) in wlam.iter().enumerate() {
             let r = t * stride;
@@ -1233,6 +1352,9 @@ fn run(
                             + law_w.potential(resonant.u[node] - ww[i] + gap[i]));
                 }
             }
+            if let Some(g) = &gel {
+                e += g.energy(&batter, k);
+            }
             for (t, _) in ends.iter().enumerate() {
                 let r = t * stride;
                 let stiff = wlam[t] * wcell / (k * k);
@@ -1266,6 +1388,9 @@ fn run(
             previous = e;
         }
 
+        if let Some(g) = &mut gel {
+            g.swap();
+        }
         batter.advance();
         resonant.advance();
         std::mem::swap(&mut wp, &mut ww);
@@ -1304,6 +1429,146 @@ mod tests {
     use crate::math::{cos, jn, sin};
 
     const K: f64 = 1.0 / 48_000.0;
+
+    /// 젤의 한 노드는 막 노드(질량 M)와 이어진 두 질량 진동자다: 상대 변위 d'' + Cμd' + Kμd = 0, μ = 1/m + 1/M.
+    #[test]
+    fn gel_node_is_a_two_mass_oscillator() {
+        let k = 1.0 / 96_000.0;
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.353,
+        };
+        for (hz, zeta, damping) in [(400.0, 0.0, false), (400.0, 0.05, true), (800.0, 0.1, true)] {
+            let mut m = Membrane::new(&head, 0.1778, k, false, 1.0);
+            let gel = Gel {
+                center_m: [0.0, 0.0],
+                mass_kg: 4.0e-3,
+                area_m2: 1.2e-3,
+                resonance_hz: hz,
+                damping_ratio: zeta,
+            };
+            let (mut g, _) = GelPatch::new(&gel, &m, damping, k).unwrap();
+            let q = g.nodes[0];
+            let mu = 1.0 / g.m + 1.0 / m.cell;
+            let w = sqrt(g.kappa * mu);
+            let gamma = 0.5 * g.c * mu;
+            // 처음 d = 1(조각만 위로), 정지
+            g.w[0][0] = 1.0e-6;
+            g.w[1][0] = 1.0e-6;
+            let (mut hit, mut amps) = (Vec::new(), Vec::new());
+            let mut last = 1.0e-6;
+            for step in 0..4000 {
+                // 장력 없이 자유로운 막 노드
+                m.un[q] = 2.0 * m.u[q] - m.up[q];
+                g.step(&mut m, k);
+                let d = g.w[2][0] - m.un[q];
+                if last > 0.0 && d <= 0.0 {
+                    hit.push(step as f64 + last / (last - d));
+                }
+                if step % 400 == 0 {
+                    amps.push((step as f64 * k, d));
+                }
+                last = d;
+                g.swap();
+                m.up[q] = m.u[q];
+                m.u[q] = m.un[q];
+                m.un[q] = 0.0;
+                for i in 1..g.nodes.len() {
+                    let r = g.nodes[i];
+                    m.un[r] = 0.0;
+                    m.u[r] = 0.0;
+                    m.up[r] = 0.0;
+                    g.w[0][i] = 0.0;
+                    g.w[1][i] = 0.0;
+                }
+            }
+            let period = (hit[hit.len() - 1] - hit[0]) / (hit.len() - 1) as f64 * k;
+            let got = 2.0 * PI / period;
+            let want = sqrt(w * w - gamma * gamma);
+            assert!((got / want - 1.0).abs() < 0.01, "{hz} {zeta}: {got} {want}");
+            // 진폭의 감쇠율: d의 에너지형 |d|² + (d'/w)² 대신 같은 위상의 극값으로 잰다
+            let peak = |from: usize| -> f64 {
+                let mut p2 = 0.0f64;
+                for (_, d) in &amps[from..] {
+                    p2 = p2.max(d.abs());
+                }
+                p2
+            };
+            if zeta > 0.0 {
+                assert!(peak(5) < peak(0), "{hz} {zeta}");
+            } else {
+                assert!((peak(5) / peak(0) - 1.0).abs() < 0.05, "{hz} {zeta}");
+            }
+        }
+    }
+
+    /// 조각이 덮는 막의 넓이가 준 면적과 5% 안이고, 노드 질량의 합이 준 질량이다.
+    #[test]
+    fn gel_covers_the_requested_area() {
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.353,
+        };
+        let m = Membrane::new(&head, 0.1778, 1.0 / 96_000.0, true, 1.0);
+        let gel = Gel {
+            center_m: [-0.1031, -0.1031],
+            mass_kg: 4.0e-3,
+            area_m2: 1.2e-3,
+            resonance_hz: 400.0,
+            damping_ratio: 0.3,
+        };
+        let (g, _) = GelPatch::new(&gel, &m, true, 1.0 / 96_000.0).unwrap();
+        let area = g.nodes.len() as f64 * m.h * m.h;
+        assert!((area / gel.area_m2 - 1.0).abs() < 0.05, "{area}");
+        assert!((g.m * g.nodes.len() as f64 / gel.mass_kg - 1.0).abs() < 1e-12);
+    }
+
+    /// 젤의 감쇠율: 상대 변위의 로그 감쇠가 Cμ/2다(한 주기의 반대편 극값끼리 비교).
+    #[test]
+    fn gel_damping_rate_matches_theory() {
+        let k = 1.0 / 192_000.0;
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.353,
+        };
+        let mut m = Membrane::new(&head, 0.1778, k, false, 1.0);
+        let gel = Gel {
+            center_m: [0.0, 0.0],
+            mass_kg: 4.0e-3,
+            area_m2: 1.2e-3,
+            resonance_hz: 400.0,
+            damping_ratio: 0.05,
+        };
+        let (mut g, _) = GelPatch::new(&gel, &m, true, k).unwrap();
+        let q = g.nodes[0];
+        let mu = 1.0 / g.m + 1.0 / m.cell;
+        let gamma = 0.5 * g.c * mu;
+        g.w[0][0] = 1.0e-6;
+        g.w[1][0] = 1.0e-6;
+        let mut extremes: Vec<f64> = Vec::new();
+        let (mut a, mut b) = (1.0e-6f64, 1.0e-6f64);
+        let mut rate = Vec::new();
+        for step in 0..6000 {
+            m.un[q] = 2.0 * m.u[q] - m.up[q];
+            g.step(&mut m, k);
+            let d = g.w[2][0] - m.un[q];
+            if (b - a) * (d - b) < 0.0 {
+                extremes.push(b.abs());
+                if extremes.len() > 1 {
+                    rate.push((step as f64 * k, b.abs()));
+                }
+            }
+            (a, b) = (b, d);
+            g.swap();
+            m.up[q] = m.u[q];
+            m.u[q] = m.un[q];
+            m.un[q] = 0.0;
+        }
+        let (t0, x0) = rate[2];
+        let (t1, x1) = rate[rate.len() - 1];
+        let got = crate::math::log10(x0 / x1) * std::f64::consts::LN_10 / (t1 - t0);
+        assert!((got / gamma - 1.0).abs() < 0.01, "{got} {gamma}");
+    }
 
     /// 파장 8h의 파동 묶음의 에너지가 exp(−2γt), γ = σ0/2 + σ1k²/2 로 준다(문헌의 손실 식).
     #[test]

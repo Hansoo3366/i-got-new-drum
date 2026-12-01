@@ -1148,3 +1148,169 @@ fn sag_with_attached_ends_opens_the_gap() {
     assert!(some < none, "{none} {some}");
     assert!(huge < some / 2, "{some} {huge}");
 }
+
+fn gel_pad() -> ignd_core::snare::Gel {
+    ignd_core::snare::Gel {
+        center_m: [-0.1031, -0.1031],
+        mass_kg: 4.0e-3,
+        area_m2: 1.2e-3,
+        resonance_hz: 400.0,
+        damping_ratio: 0.3,
+    }
+}
+
+/// 9단계: 젤이 있어도 에너지 합격선은 같다(무감쇠·강체 경계 드리프트, 감쇠·흡수 증가).
+fn check_gel_energy(seconds: f64, speeds: &[f64], coarse: bool) {
+    for &speed_m_s in speeds {
+        for damping in [false, true] {
+            let base = Params::default();
+            let o = simulate(&Params {
+                fs: 96_000.0,
+                seconds,
+                speed_m_s,
+                damping,
+                record_energy: true,
+                head_loss: damping.then_some((20.0, 5.0e-4)),
+                air_viscosity_m: if damping { 2.0e-6 } else { 0.0 },
+                gel: Some(gel_pad()),
+                air_volume: Some(if coarse {
+                    coarse_c8(damping)
+                } else {
+                    ignd_core::air::AirVolume {
+                        inside: true,
+                        outside: true,
+                        margin_m: 0.04,
+                        absorbing: damping,
+                        layers: None,
+                        graded: false,
+                        wall_mass: false,
+                    }
+                }),
+                ..base
+            })
+            .unwrap();
+            assert!(!o.diverged);
+            let tag = format!("{speed_m_s} {damping} {coarse}");
+            if damping {
+                assert!(
+                    o.max_step_increase < MAX_STEP_INCREASE,
+                    "{tag}: {}",
+                    o.max_step_increase
+                );
+            } else {
+                assert!(o.energy_drift < MAX_DRIFT, "{tag}: {}", o.energy_drift);
+            }
+        }
+    }
+}
+
+#[test]
+fn gel_conserves_energy_short() {
+    check_gel_energy(0.004, &[5.0], true);
+    check_gel_energy(0.002, &[5.0], false);
+}
+
+#[test]
+#[ignore = "9단계의 에너지 전체(0.03 s), --release로 실행"]
+fn gel_conserves_energy_full() {
+    check_gel_energy(0.03, &[1.0, 10.0], true);
+    check_gel_energy(0.03, &[1.0, 10.0], false);
+}
+
+#[test]
+fn gel_changes_the_sound_and_is_checked() {
+    let mut p = with_air(false, true);
+    p.seconds = 0.003;
+    let plain = simulate(&p).unwrap();
+    let gel = |g| simulate(&Params { gel: Some(g), ..p });
+    assert_ne!(plain.pressure, gel(gel_pad()).unwrap().pressure);
+    // 값이 0이거나 음수, 막 밖, 타격점과 겹침, 너무 단단함
+    let g = gel_pad();
+    for bad in [
+        ignd_core::snare::Gel { mass_kg: 0.0, ..g },
+        ignd_core::snare::Gel {
+            resonance_hz: -1.0,
+            ..g
+        },
+        ignd_core::snare::Gel { area_m2: 0.0, ..g },
+        ignd_core::snare::Gel {
+            center_m: [1.0, 0.0],
+            ..g
+        },
+        ignd_core::snare::Gel {
+            resonance_hz: 20_000.0,
+            ..g
+        },
+        // 타격점은 (0, 0.3R)
+        ignd_core::snare::Gel {
+            center_m: [0.0, 0.3 * 0.1778],
+            ..g
+        },
+    ] {
+        assert!(gel(bad).is_err(), "{bad:?}");
+    }
+    // 장력 변조와, 3차원 공기 없이는 쓸 수 없다
+    assert!(simulate(&Params {
+        tension_modulation: 1.0e5,
+        gel: Some(g),
+        ..p
+    })
+    .is_err());
+    assert!(simulate(&Params {
+        gel: Some(g),
+        seconds: 0.003,
+        ..Params::default()
+    })
+    .is_err());
+}
+
+#[test]
+fn performance_rejects_the_gel() {
+    use ignd_core::performance::{perform, Performance, Strike};
+    let score = Performance {
+        strikes: vec![Strike {
+            time_s: 0.0,
+            position: [0.0, 0.3],
+            speed_m_s: 5.0,
+        }],
+        ..Performance::default()
+    };
+    let p = Params {
+        seconds: 0.01,
+        gel: Some(gel_pad()),
+        ..Params::default()
+    };
+    assert!(perform(&p, &score).is_err());
+}
+
+/// 조각은 막에 떠 있는 질량이다: 두께 공진보다 낮은 모드에서는 막을 무겁게 해 음이 낮아진다(바닥에 묶인 스프링이면 높아진다).
+#[test]
+fn gel_loads_the_head_as_a_floating_mass() {
+    let run = |gel| {
+        let o = simulate(&Params {
+            fs: 96_000.0,
+            seconds: 0.1,
+            strainer_on: false,
+            air: false,
+            gel,
+            air_volume: Some(coarse_c8(true)),
+            ..Params::default()
+        })
+        .unwrap();
+        // 윗막의 부피 변위가 0을 지나는 횟수로 낮은 모드의 진동수를 비교한다.
+        let v = &o.batter_volume[960..];
+        let hits: Vec<usize> = (1..v.len())
+            .filter(|i| v[i - 1] < 0.0 && v[*i] >= 0.0)
+            .collect();
+        (hits.len() - 1) as f64 / (hits[hits.len() - 1] - hits[0]) as f64 * 96_000.0
+    };
+    let plain = run(None);
+    let loaded = run(Some(ignd_core::snare::Gel {
+        center_m: [0.0, -0.05],
+        mass_kg: 1.5e-2,
+        area_m2: 1.2e-3,
+        resonance_hz: 600.0,
+        damping_ratio: 0.1,
+    }));
+    assert!(loaded < 0.97 * plain, "{plain} {loaded}");
+}
