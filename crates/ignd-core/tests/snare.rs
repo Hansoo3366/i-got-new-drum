@@ -739,6 +739,12 @@ fn attached_ends_reject_preload_and_extra_options() {
         ..Params::default()
     };
     assert!(simulate(&base).is_ok());
+    // 순수한 틈(처짐)은 함께 쓸 수 있다.
+    assert!(simulate(&Params {
+        wire_sag_m: 8.0e-5,
+        ..base
+    })
+    .is_ok());
     for bad in [
         Params {
             wire_preload_m: 1.0e-4,
@@ -749,7 +755,7 @@ fn attached_ends_reject_preload_and_extra_options() {
             ..base
         },
         Params {
-            wire_sag_m: 1.0e-5,
+            wire_sag_m: -1.0e-5,
             ..base
         },
         Params {
@@ -1062,4 +1068,83 @@ fn mic_agrees_with_rayleigh_near_the_batter() {
     let db = 10.0 * (energy(mic) / energy(ray)).log10();
     println!("mic / rayleigh {db:.2} dB");
     assert!(db.abs() < 3.0, "{db}");
+}
+
+/// 8단계: 끝 부착, 처짐, 장력 변조, 점성 공기를 함께 켜도 에너지 합격선은 같다.
+fn check_strength_options(seconds: f64, speeds: &[f64]) {
+    for &speed_m_s in speeds {
+        for damping in [false, true] {
+            let base = Params::default();
+            let o = simulate(&Params {
+                fs: 96_000.0,
+                seconds,
+                speed_m_s,
+                damping,
+                record_energy: true,
+                wire_ends_on_head: true,
+                wire_sag_m: 8.0e-5,
+                wire_tension_spread: 0.2,
+                head_loss: Some((20.0, 5.0e-4)),
+                tension_modulation: 4.9e5,
+                tension_headroom: 4.0,
+                air_viscosity_m: if damping { 2.0e-6 } else { 0.0 },
+                air_volume: Some(ignd_core::air::AirVolume {
+                    inside: true,
+                    outside: true,
+                    margin_m: 0.04,
+                    absorbing: damping,
+                    layers: None,
+                    graded: false,
+                    wall_mass: false,
+                }),
+                ..base
+            })
+            .unwrap();
+            assert!(!o.diverged);
+            assert_eq!(o.tension_overrun, 0);
+            assert!(o.peak_tension_ratio > 1.0);
+            if damping {
+                assert!(
+                    o.max_step_increase < MAX_STEP_INCREASE,
+                    "{speed_m_s}: {}",
+                    o.max_step_increase
+                );
+            } else {
+                assert!(
+                    o.energy_drift < MAX_DRIFT,
+                    "{speed_m_s}: {}",
+                    o.energy_drift
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn strength_options_conserve_energy_short() {
+    check_strength_options(0.002, &[5.0]);
+}
+
+#[test]
+#[ignore = "8단계의 에너지 전체(0.03 s), --release로 실행"]
+fn strength_options_conserve_energy_full() {
+    check_strength_options(0.03, &[1.0, 10.0]);
+}
+
+/// 끝 부착과 처짐을 함께 쓰면 처음에는 닿지 않고, 처짐이 크면 접촉이 준다.
+#[test]
+fn sag_with_attached_ends_opens_the_gap() {
+    let contacts = |wire_sag_m| {
+        simulate(&Params {
+            seconds: 0.03,
+            wire_ends_on_head: true,
+            wire_sag_m,
+            ..Params::default()
+        })
+        .unwrap()
+        .wire_contacts
+    };
+    let (none, some, huge) = (contacts(0.0), contacts(8.0e-5), contacts(1.0e-2));
+    assert!(some < none, "{none} {some}");
+    assert!(huge < some / 2, "{some} {huge}");
 }

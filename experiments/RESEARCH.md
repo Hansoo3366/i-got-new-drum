@@ -40,6 +40,7 @@
 | `s7_speak.wav`(P1 윗마이크 / P1 믹스 / 차 / NESS, 섞음) | "오? 5번이 최고다" → **P1 믹스(가상 윗마이크 − 아랫마이크, 문헌 재질)**. 정답을 연 뒤에 "가장 먼건 3번"(NESS) |
 | `s8_speak.wav`(세 판: 여린·센·다른 위치, P1 믹스 / P1 Dry / P0 Dry, 섞음) | "2, 2, 1 인듯" → **세 판 모두 P1 믹스**(무작위 확률 1/27) |
 | `s9_speak.wav`(세 판: Q1 믹스 / P1 믹스 / P1 Dry, 섞음) | "12 / 12 / 13 하나만 못고르겠고, 이렇게 두개씩 골라봤어 근데~ 이게 완전 좋진않은데 스네어 많이 비슷해졌네" → 두 개씩이라 판정 없음. Q1 믹스 3판, P1 믹스 2판, P1 Dry 1판 |
+| `s10_speak.wav`(세 판의 세기 변화: 00 / ES) | "s10 모르겠다" → 판정 없음 |
 
 한 사람, 순서를 알고 들은 의견이다(`ab_speak` 뒤로는 순서를 섞음).
 
@@ -65,6 +66,7 @@
 | 안쪽 3차원 공기 + 점성(5단계) | 통과 0/4. 안쪽 공기는 남은 차이를 옮기지 못함, 점성은 11.6 kHz 울림을 없앰, 재질 효과가 가장 큼. 청취는 log.md | "5단계" |
 | 공기장의 가상 마이크(6단계) | 등록 기준 미달(윗 7/11, 아래 4/11, 선 9). 음성 대조 2–3. 재질과 듣는 식이 둘 다 있어야 윗마이크가 녹음에 가까워짐 | "6단계" |
 | 음높이 정렬(7단계 나, 두 막 장력 × 1.3694) | 등록 기준 미달(윗 8/11, 아래 3/11). f_peak을 빼면 윗 7 → 7, 아래 4 → 2 | "7단계 나" |
+| 세기에 따른 변화: 장력 변조 η, 중력 처짐(8단계) | 통과 0/8. 장력 변조만 hf_drop의 방향이 녹음과 같음(+2.3, 선 +4), 처짐은 반대 방향. 여린 타격에서 고역이 오래 남는 것을 못 만듦 | "8단계" |
 | 와이어 간격(편차 s 10–100 µm, 처짐 20–320 µm) | 2단계 실패: lf − hf 최대 +6.1(선 +8), 이웃 통과 없음 | "2단계" |
 | 싼 바깥 공기(1단계) | 실패: 첫 방법 V1, B는 V2·V4와 body_mid·**종소리 결함**, C는 V4와 body_mid(nd 8만 V1–V3·V5 통과) | "1단계" |
 
@@ -101,9 +103,9 @@
 
 - 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(무시 14건은 `-- --ignored`).
 - 실험 실행: `cargo run --release -p ignd-cli --example <이름>`, 이름은 g1_snare, g1_offaxis, g1_stick_wire, g1_contact, g1_checks, g1_tension,
-  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분), g1_stage6(14분), g1_stage7(stage7_tune.py가 부름). 결과는 `target/out/`(git 밖).
+  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분), g1_stage6(14분), g1_stage7(stage7_tune.py가 부름), g1_stage8(12분). 결과는 `target/out/`(git 밖).
 - 판정 도구: `python3 -I experiments/tools/<이름>.py`(attack_metrics, split_checks, forced_report, wire_init_report, revival_report, air_report,
-  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stage6_report, stage7_report, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
+  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stage6_report, stage7_report, stage8_report, strength, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
 - `experiments/tools/adhoc/`은 임시 폴더에서 쓴 스크립트의 사본이다(경로만 상대 경로로 바꿈, 정리되지 않음, 이미 지운 파일을 읽는 것이 있음).
   `rust/hash.rs`와 `hash_expected.txt`가 기본값 비트 일치 확인이다. `mut*.py`는 변이 시험이다.
 - `experiments/notes/`: 외부 검토 질문지와 답, 듣는 모델에 물은 질문·답·정답, 청취 파일의 sha256. 청취 파일 자체는 `target/out/`에만 있고
@@ -120,3 +122,4 @@
 - 5단계(안쪽 3차원 공기 + 점성), 진단 청취(`s5_*`, `s6_*`), 듣는 식의 관찰은 `f99ad54` 다음 커밋에 들어 있다.
 - 6단계(가상 마이크)와 그 청취는 `dd2ae0d` 다음 커밋에 들어 있다.
 - 7단계(세 판 청취, 음높이 정렬)는 `6f39298` 다음 커밋에 들어 있다.
+- 8단계와 Fable의 세 번째 검토, 사용자의 결정(규칙 나누기, Dry 그대로)은 `4c56cb4` 다음 커밋에 들어 있다.

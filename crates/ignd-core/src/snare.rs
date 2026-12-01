@@ -825,9 +825,10 @@ fn run(
 
     // 예압이 있으면 강한 감쇠로 정지할 때까지 이완한 정적 평형에서 시작한다(본 계산과 같은 접촉식, 공기 압력 0).
     let has_preload = gap.iter().any(|d| *d != 0.0);
-    // 끝 부착: 끝 노드의 (왼쪽, 오른쪽) 막 노드. 예압·편차·처짐·추가 물성·기록과는 함께 쓸 수 없다.
+    // 끝 부착: 끝 노드의 (왼쪽, 오른쪽) 막 노드. 예압·편차·추가 물성·기록과는 함께 쓸 수 없다(순수한 틈은 된다).
+    let pressed = preload.iter().any(|d| *d != 0.0);
     let ends: Vec<(usize, usize)> = if p.wire_ends_on_head && strands > 0 {
-        if has_preload || has_extra || p.record_wires {
+        if pressed || p.wire_sag_m < 0.0 || has_extra || p.record_wires {
             return Err("와이어 끝 부착은 예압·추가 물성·기록과 함께 쓸 수 없습니다".into());
         }
         let mut v = Vec::with_capacity(strands);
