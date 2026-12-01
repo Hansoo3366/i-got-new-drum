@@ -1,0 +1,151 @@
+# i-got-new-drum (`ignd`)
+
+스네어 드럼의 구조와 물성, 타격을 숫자로 적으면 물리 모델이 소리를 계산하는 오프라인 렌더러입니다. 샘플을 쓰지 않습니다. Rust로 썼고, 취미이자 연구 프로젝트입니다.
+
+## 지금 상태 (2026-12-02)
+
+**소리는 아직 스네어라고 할 수 없습니다.** 물리 구현은 동작하고 시험을 통과하지만, 소리는 미해결 연구 항목입니다.
+
+| 구성 | 청취 의견 (한 사람) | 어디서 쓰나 |
+|---|---|---|
+| 기본값 (`ignd render`) | "그냥 고무줄로 드럼 막 치는 느낌" | CLI |
+| 연구용 구성 | "완전 좋진않은데 스네어 많이 비슷해졌네" | 실험 예제 (CLI에는 아직 없음) |
+
+연구용 구성은 기본값에 채택하지 않았습니다. 게이트 통과는 기획서의 수치 기준으로만 판정하고, 귀의 의견만으로 통과시키지 않기 때문입니다.
+
+| 게이트 | 내용 | 상태 |
+|---|---|---|
+| G0 | 단일 막, `render`·`diagnose` | 구현됨(기준 출력과 시험 있음) |
+| G0.5 | 솔버 비교 | 완료. 2D FDTD를 메인 솔버로 채택 |
+| G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 소리는 연구 중 |
+| G1.5 이후 | 패드 UI, 보정, 공간·마이크, 풀 킷 | 시작 전 |
+
+전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
+
+## 빠른 시작
+
+Rust stable이 필요합니다.
+
+```sh
+cargo build --release
+./target/release/ignd render examples/snare_14x5_5_roll.json -o roll.wav
+./target/release/ignd diagnose roll.wav
+```
+
+- 출력은 48 kHz 24-bit WAV와 같은 이름의 `.manifest.json`(설정, 근사 목록, 구현하지 않은 것, 진단 값)입니다.
+- 위 예제(2.5초, 타격 5번과 레버 전환)는 개발 머신(Apple Silicon)에서 39초 걸립니다.
+- `--unhinged`는 물성·치수 제한을 풉니다(수치 방어선은 그대로). 예: `examples/snare_unhinged.json`(지름 2 m, 와이어 100줄).
+
+입력은 JSON 하나입니다.
+
+```json
+{
+  "schema_version": "0.2-g1",
+  "mode": "realistic",
+  "instrument": {
+    "type": "membrane.snare",
+    "diameter_m": 0.3556,
+    "depth_m": 0.1397,
+    "batter": { "tension_n_per_m": 3000.0, "area_density_kg_m2": 0.353 },
+    "resonant": { "tension_n_per_m": 3000.0, "area_density_kg_m2": 0.106 },
+    "strainer": { "engaged": true, "wire_count": 20, "wire_tension_n": 5.0,
+                  "wire_density_kg_m": 0.003, "wire_length_m": 0.33, "preload_m": 0.0 }
+  },
+  "performance": [
+    { "time_s": 0.1, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 },
+    { "time_s": 0.9, "type": "set_strainer", "engaged": false }
+  ],
+  "render": { "sample_rate_hz": 48000, "duration_s": 2.5, "quality": "production" }
+}
+```
+
+## 모델
+
+기본값에 들어 있는 것:
+
+- 윗막과 아랫막: 에너지를 보존하는 2D 유한차분(FDTD), 내부 96 kHz
+- 공기: 균일 압력 공동(부피만 봄)
+- 와이어: 아랫막에 닿는 1D 현 20줄, 에너지를 보존하는 충돌
+- 스틱: 집중 질량과 원판 팁
+- 출력(Dry): 자유 음장, 윗막 중심 축상 1 m 음압(Rayleigh 적분, 두 막의 합)
+
+실험 옵션으로만 있는 것(기본은 끔, 켜지 않으면 출력이 비트 단위로 같음):
+
+- 안팎 3차원 공기와 점성 손실, 공기장의 가상 마이크
+- 막 손실의 문헌 값, 와이어 끝을 막에 붙이기, 와이어 처짐과 간격 편차
+- 장력 변조, 막에 붙인 뮤트젤
+
+없는 것: 쉘·림·후프의 소리, 와이어의 마찰과 코일 형상, 러그별 장력, 방과 마이크의 특성, 림샷. 전체 목록은 렌더마다 나오는 manifest의 `approximations`와 `not_implemented`에 있습니다.
+
+## 연구용 구성 듣기
+
+지금 가장 좋은 의견을 받은 구성(이름 `Sci`)은 다음과 같습니다.
+
+- 두 막 장력 × 1.3694 (녹음의 음높이 193 Hz에 맞춤)
+- 막 손실을 문헌 값으로 (σ0 20 /s, σ1 5e-4 m²/s)
+- 성긴 3차원 바깥 공기와 점성 손실, 안쪽은 균일 공동
+- 출력은 가상 근접 마이크의 믹스: 윗마이크 − 아랫마이크 (막에서 5 cm)
+
+한 타(0.42초)에 약 12초 걸립니다.
+
+```sh
+cargo run --release -p ignd-cli --example g1_ablate Sci_5_0.6   # 5 m/s, r/R 0.6
+```
+
+결과는 `target/out/ablate/`에 96 kHz float64 원시 파일로 나옵니다(`_m0` 윗마이크, `_m1` 아랫마이크). WAV로 바꾸려면 numpy가 필요합니다.
+
+```python
+import numpy as np, wave
+f = lambda p: np.frombuffer(open(p, "rb").read(), "<f8")
+x = f("target/out/ablate/Sci_5_0.6_m0.f64") - f("target/out/ablate/Sci_5_0.6_m1.f64")
+x = (x / np.abs(x).max() * 0.8 * 32767).astype("<i2")
+with wave.open("target/out/research_sci.wav", "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(96000); w.writeframes(x.tobytes())
+```
+
+조건은 `Sci_1_0.3`, `Sci_10_0.3`, `Sci_5_0.6` 셋이 있습니다. 같은 구성에서 안팎 공기를 촘촘한 격자로 푼 `S`는 한 타에 약 2분 걸립니다.
+
+## 지금까지 알아낸 것
+
+1. **와이어는 거의 동시에 돌아와 막을 때립니다.** 그래서 고역이 약 11 ms 간격의 줄무늬가 됩니다. 막의 고역 손실을 문헌 값으로 낮추면 이어진 잡음으로 바뀝니다. 처음 쓴 값은 문헌의 한 값보다 14–45배 컸습니다.
+2. **바깥 공기가 몸통을 정합니다.** 공기 부하를 넣으면 가장 큰 봉우리가 245 Hz에서 182 Hz로 내려갑니다.
+3. **어디서 듣는지가 재질만큼 중요합니다.** 축상 1 m에서 두 막을 더하면 저음이 지워집니다. 가상 근접 마이크의 믹스는 순서를 섞은 청취 세 판에서 모두 뽑혔습니다(우연 확률 1/27).
+4. **와이어 끝 조건과 줄별 장력 편차는 들리지 않습니다.** 셋 중 다른 하나 찾기 18문항에서 구별하지 못했습니다. 공기 모델의 차이는 모두 구별했습니다.
+5. **남은 차이:** 세게 치든 여리게 치든 음색이 거의 같습니다. 500–1000 Hz 배음이 참조 녹음보다 오래 울립니다("뮤트가 안 된 느낌"). 참조 녹음이 드럼 한 대뿐이라 모델의 결함인지 그 드럼의 세팅인지 아직 가르지 못했습니다.
+
+원본 기록은 `experiments/log.md`(사전 등록, 결과, 정정을 시간순으로), 길잡이는 `experiments/RESEARCH.md`입니다. 숫자가 다르면 `log.md`가 맞습니다.
+
+## 저장소 구조
+
+| 경로 | 내용 |
+|---|---|
+| `crates/ignd-core` | 물리 엔진(막, 와이어, 충돌, 공기, 방사, 연주) |
+| `crates/ignd-cli` | `ignd` 실행 파일, `examples/`에 실험 실행기 |
+| `examples/` | 입력 JSON 예제 |
+| `experiments/` | 연구 기록, 판정 도구(`tools/`), 검토 문서(`notes/`) |
+| `tests/golden` | 기준 출력 |
+| `i_got_new_drum_prd_v2_8.md` | 기획서 |
+
+`target/out/`(실험 출력과 청취 파일)과 `reference-data/`(참조 녹음)는 저장소에 넣지 않습니다.
+
+## 시험과 재현
+
+```sh
+cargo test --release --workspace          # 117 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace -- --ignored
+```
+
+- 실험: `cargo run --release -p ignd-cli --example <이름>`. 이름과 걸리는 시간은 `experiments/RESEARCH.md`의 "다시 하는 법"에 있습니다.
+- 판정 도구: `python3 -I experiments/tools/<이름>.py`. numpy만 필요합니다.
+- 실험 규칙: 합격선은 결과를 보기 전에 `log.md`에 등록하고, 실패는 그대로 적고, 결과를 본 뒤에 선을 바꾸지 않습니다. 청취는 순서를 섞고 답을 적은 뒤에 정답을 엽니다.
+
+## 참조 자료
+
+- 참조 녹음: DrumGizmo DRSKit 2.1 (CC-BY-4.0). 저장소에 포함하지 않으며 `reference-data/drskit/`에 직접 내려받아 둡니다.
+- A. Torin, B. Hamilton, S. Bilbao, "An energy conserving finite difference scheme for the simulation of collisions in snare drums", DAFx-14 (2014)
+- S. Bilbao, A. Torin, V. Chatziioannou, "Numerical modeling of collisions in musical instruments", arXiv:1405.2589
+- A. Torin, M. Newton, "Collisions in drum membranes: a preliminary study on a simplified system", ISMA 2014 (막 손실 값의 출처. 염소가죽 보드란의 값이며 마일러 스네어 막의 값이 아님)
+
+## 라이선스
+
+MIT. `LICENSE`를 보세요.
