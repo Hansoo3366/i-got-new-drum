@@ -121,6 +121,10 @@ pub struct Params {
     pub wire_tension_spread: f64,
     /// 줄 가운데가 아랫막에서 떨어진 거리 [m] (포물선 간격 −sag·4ξ(1−ξ), 끝은 0). 실험용, 기본 0.
     pub wire_sag_m: f64,
+    /// 줄의 양 끝을 아랫막의 같은 노드에 붙인다(끝 변위 = 막 변위). 실험용, 기본 끔(공간에 고정).
+    pub wire_ends_on_head: bool,
+    /// 막 손실 (σ0 [1/s], σ1 [m²/s]): −σ0∂t + σ1∂tΔ. 진폭 감쇠는 σ0/2 + σ1k²/2. None이면 기본 B0, B1. 실험용.
+    pub head_loss: Option<(f64, f64)>,
     /// 와이어의 실험용 손실·강성(기본 0, 연주 엔진은 지원하지 않는다).
     pub wire_extra: WireExtra,
     /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
@@ -166,6 +170,8 @@ impl Default for Params {
             wire_gap_spread_m: 0.0,
             wire_tension_spread: 0.0,
             wire_sag_m: 0.0,
+            wire_ends_on_head: false,
+            head_loss: None,
             wire_extra: WireExtra::default(),
             record_wires: false,
             air_volume: None,
@@ -315,6 +321,15 @@ impl Membrane {
             volume: 0.0,
             volume_prev: 0.0,
         }
+    }
+
+    /// 격자를 그대로 두고 손실을 (B0, B1)로 바꾼다. `add_mass`보다 먼저 부른다.
+    fn set_loss(&mut self, b0: f64, b1: f64, k: f64) {
+        let c2 = self.lam * self.h * self.h / (k * k);
+        self.a = 1.0 / (1.0 + b0 * k);
+        self.b0k = b0 * k;
+        self.dam = 2.0 * b1 * c2 * k / (self.h * self.h);
+        self.gain = self.a * k * k / self.cell;
     }
 
     /// 격자를 그대로 두고 면밀도를 `extra` [kg/m²] 늘린다.
@@ -614,6 +629,14 @@ fn mode_coefficients(hz: f64, k: f64, damping: bool) -> (f64, f64) {
     (1.0 / (1.0 + z), w * w * k * k)
 }
 
+/// 문헌의 손실 (σ0, σ1)을 진폭 감쇠율 γ = B0 + B1·ω²의 (B0, B1)로 바꾼다(ω² = c²k²).
+pub fn head_loss_rates(head: &Head, (s0, s1): (f64, f64)) -> (f64, f64) {
+    (
+        0.5 * s0,
+        s1 * head.area_density_kg_m2 / (2.0 * head.tension_n_per_m),
+    )
+}
+
 /// 줄의 노드 c(1..=nodes)의 간격 [m]: 예압 − 포물선 처짐. 끝(c = 0, nodes + 1)에서 처짐은 0이다.
 pub fn gap_at(c: usize, nodes: usize, preload_m: f64, sag_m: f64) -> f64 {
     let xi = c as f64 / (nodes + 1) as f64;
@@ -653,6 +676,27 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         p.tension_headroom * room,
     );
     let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, room);
+    let (mut b1b, mut b1r) = if p.damping {
+        (DAMPING_B1, DAMPING_B1)
+    } else {
+        (0.0, 0.0)
+    };
+    if let Some((s0, s1)) = p.head_loss {
+        let (lb, lr) = (
+            head_loss_rates(&p.batter, (s0, s1)),
+            head_loss_rates(&p.resonant, (s0, s1)),
+        );
+        if !(s0 >= 0.0 && s1 >= 0.0) || lb.1 > DAMPING_B1 || lr.1 > DAMPING_B1 {
+            return Err(
+                "막 손실은 0 이상, B1 기본값 이하여야 합니다(격자가 그 값에 맞춰져 있음)".into(),
+            );
+        }
+        if p.damping {
+            (b1b, b1r) = (lb.1, lr.1);
+            batter.set_loss(lb.0, lb.1, k);
+            resonant.set_loss(lr.0, lr.1, k);
+        }
+    }
     let mut extra_mass = 0.0;
     if let Some(cfg) = p.air_volume {
         extra_mass = wall_mass(&cfg, p.depth_m, k)?;
@@ -675,7 +719,6 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
             )
         })
         .collect();
-    let b1 = if p.damping { DAMPING_B1 } else { 0.0 };
     let c2b = p.batter.tension_n_per_m / (p.batter.area_density_kg_m2 + extra_mass);
     let c2r = p.resonant.tension_n_per_m / (p.resonant.area_density_kg_m2 + extra_mass);
 
@@ -767,6 +810,24 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
 
     // 예압이 있으면 강한 감쇠로 정지할 때까지 이완한 정적 평형에서 시작한다(본 계산과 같은 접촉식, 공기 압력 0).
     let has_preload = gap.iter().any(|d| *d != 0.0);
+    // 끝 부착: 끝 노드의 (왼쪽, 오른쪽) 막 노드. 예압·편차·처짐·추가 물성·기록과는 함께 쓸 수 없다.
+    let ends: Vec<(usize, usize)> = if p.wire_ends_on_head && strands > 0 {
+        if has_preload || has_extra || p.record_wires {
+            return Err("와이어 끝 부착은 예압·추가 물성·기록과 함께 쓸 수 없습니다".into());
+        }
+        let mut v = Vec::with_capacity(strands);
+        for t in 0..strands {
+            let (s, e) = resonant.spans[row_of(t)];
+            if half < reach + s || half + reach >= e {
+                return Err("와이어 끝이 막 밖입니다".into());
+            }
+            let row = row_of(t) * n;
+            v.push((row + half - reach, row + half + reach));
+        }
+        v
+    } else {
+        Vec::new()
+    };
     let mut static_dv = 0.0;
     let mut static_energy = 0.0;
     if strands > 0 && has_preload {
@@ -831,7 +892,7 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         static_dv = -resonant.volume;
         resonant.prime_rings();
         resonant.un.copy_from_slice(&resonant.u);
-        static_energy = resonant.kinetic_and_potential(c2r, b1, k);
+        static_energy = resonant.kinetic_and_potential(c2r, b1r, k);
         for (t, lam) in wlam.iter().enumerate() {
             for c in 1..=wn {
                 let i = t * stride + c;
@@ -987,6 +1048,21 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                 wx[i] = (2.0 * ww[i] - (1.0 - wb) * wp[i] + lam * lw) / (1.0 + wb);
             }
         }
+        // 끝 부착: 막 노드에 장력의 끝 힘 T(u₁ − u₀)/h와 줄의 반 칸 질량을 더한다(질량은 음적).
+        for (t, (left, right)) in ends.iter().enumerate() {
+            let r = t * stride;
+            let m = 0.5 * wcell / (k * k);
+            let stiff = wlam[t] * wcell / (k * k);
+            for (node, end, inner) in [(*left, r, r + 1), (*right, r + wn + 1, r + wn)] {
+                let g = resonant.gain;
+                let u = resonant.u[node];
+                let free = resonant.un[node]
+                    + g * (stiff * (ww[inner] - ww[end])
+                        + m * (2.0 * u - (1.0 - wb) * resonant.up[node]));
+                resonant.un[node] = free / (1.0 + g * m * (1.0 + wb));
+                wx[end] = resonant.un[node];
+            }
+        }
         // 스틱(윗막)
         let x_free = 2.0 * x - xp;
         let mut tip_free = x_free;
@@ -1097,8 +1173,8 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
             out.wire_energy.push(e);
         }
         if p.record_energy {
-            let mut e = batter.kinetic_and_potential(c2b, b1, k)
-                + resonant.kinetic_and_potential(c2r, b1, k);
+            let mut e = batter.kinetic_and_potential(c2b, b1b, k)
+                + resonant.kinetic_and_potential(c2r, b1r, k);
             // 공기 퍼텐셜 ½K·ΔV_{n+1}·ΔV_n (도약 격자)
             if p.tension_modulation != 0.0 {
                 let pair = batter.berger_pair();
@@ -1122,6 +1198,16 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                     e += 0.5
                         * (law_w.potential(resonant.un[node] - wx[i] + gap[i])
                             + law_w.potential(resonant.u[node] - ww[i] + gap[i]));
+                }
+            }
+            for (t, _) in ends.iter().enumerate() {
+                let r = t * stride;
+                let stiff = wlam[t] * wcell / (k * k);
+                for (end, inner) in [(r, r + 1), (r + wn + 1, r + wn)] {
+                    let v = (wx[end] - ww[end]) / k;
+                    e += 0.25 * wcell * v * v;
+                    // 끝 칸의 장력 에너지 중 내부 항의 합에 들어가지 않은 부분
+                    e += 0.5 * stiff * ww[end] * (wx[end] - wx[inner]);
                 }
             }
             if let Some(a) = &volume_air {
@@ -1185,6 +1271,58 @@ mod tests {
     use crate::math::{cos, jn, sin};
 
     const K: f64 = 1.0 / 48_000.0;
+
+    /// 파장 8h의 파동 묶음의 에너지가 exp(−2γt), γ = σ0/2 + σ1k²/2 로 준다(문헌의 손실 식).
+    #[test]
+    fn head_loss_matches_the_literature_decay_rate() {
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.106,
+        };
+        let k = 1.0 / 96_000.0;
+        for (s0, s1) in [(20.0, 5.0e-4), (200.0, 0.0), (20.0, 2.0e-3)] {
+            let c2 = head.tension_n_per_m / head.area_density_kg_m2;
+            let b1 = s1 / (2.0 * c2);
+            let mut m = Membrane::new(&head, 0.1778, k, true, 1.0);
+            m.set_loss(0.5 * s0, b1, k);
+            let kh = PI / 4.0;
+            for (q, x, y) in m.positions() {
+                let g = crate::math::exp(-(x * x + y * y) / (2.0 * 0.05 * 0.05));
+                m.u[q] = 1.0e-4 * g * cos(kh * x / m.h);
+            }
+            m.up.copy_from_slice(&m.u);
+            let mut energy = Vec::new();
+            for step in 0..=300 {
+                m.predict();
+                if step == 100 || step == 300 {
+                    energy.push(m.kinetic_and_potential(c2, b1, k));
+                }
+                m.advance();
+            }
+            // 이산 파수의 제곱: 축 방향 (2/h·sin(kh/2))²
+            let wave = 2.0 / m.h * sin(0.5 * kh);
+            let wave2 = wave * wave;
+            let want = 2.0 * (0.5 * s0 + 0.5 * s1 * wave2) * 200.0 * k;
+            let got = -crate::math::log10(energy[1] / energy[0]) * std::f64::consts::LN_10;
+            assert!((got / want - 1.0).abs() < 0.05, "{s0} {s1}: {got} {want}");
+        }
+    }
+
+    /// 손실을 바꾼 격자의 계수가 정의 γ = B0 + B1·ω²의 이산형과 같다.
+    #[test]
+    fn set_loss_uses_the_requested_coefficients() {
+        let head = Head {
+            tension_n_per_m: 3000.0,
+            area_density_kg_m2: 0.106,
+        };
+        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0);
+        m.set_loss(10.0, 1.0e-8, K);
+        let c2 = 3000.0 / 0.106;
+        assert!((m.b0k - 10.0 * K).abs() < 1e-18);
+        assert!((m.a - 1.0 / (1.0 + 10.0 * K)).abs() < 1e-15);
+        assert!((m.dam / (2.0 * 1.0e-8 * c2 * K / (m.h * m.h)) - 1.0).abs() < 1e-9);
+        assert!((m.gain / (m.a * K * K / m.cell) - 1.0).abs() < 1e-12);
+    }
     const OMEGA: f64 = 2.0 * PI * 1000.0;
     const FAR: f64 = 100.0;
 

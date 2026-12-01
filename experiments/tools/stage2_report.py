@@ -77,4 +77,5 @@ def main():
     print("청취용(규칙): ", best, sum(verdict(res[best])), "/5")
 
 
-main()
+if __name__ == "__main__":
+    main()

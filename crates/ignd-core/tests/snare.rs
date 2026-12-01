@@ -655,3 +655,259 @@ fn wire_gap_is_a_parabola() {
     close(gap_at(2, 7, 0.0, 8.0e-5), -6.0e-5);
     close(gap_at(6, 7, 3.0e-5, 8.0e-5), -3.0e-5);
 }
+
+/// 3단계: 끝을 막에 붙여도 에너지 합격선은 같다(성긴 바깥 공기 포함).
+fn check_attached_ends(seconds: f64, speeds: &[f64], coarse: bool) {
+    for tension_n in [2.5, 5.0, 10.0] {
+        for &speed_m_s in speeds {
+            for damping in [false, true] {
+                let base = Params::default();
+                let o = simulate(&Params {
+                    fs: 96_000.0,
+                    seconds,
+                    speed_m_s,
+                    damping,
+                    record_energy: true,
+                    wire_ends_on_head: true,
+                    wire: ignd_core::snare::Wire {
+                        tension_n,
+                        ..base.wire
+                    },
+                    air_volume: coarse.then(|| coarse_c8(damping)),
+                    ..base
+                })
+                .unwrap();
+                assert!(!o.diverged);
+                assert!(o.wire_contacts > 0);
+                let tag = format!("T {tension_n} v {speed_m_s} coarse {coarse}");
+                if damping {
+                    assert!(
+                        o.max_step_increase < MAX_STEP_INCREASE,
+                        "{tag}: {}",
+                        o.max_step_increase
+                    );
+                } else {
+                    assert!(o.energy_drift < MAX_DRIFT, "{tag}: {}", o.energy_drift);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn attached_ends_conserve_energy_short() {
+    check_attached_ends(0.01, &[1.0, 15.0], false);
+    check_attached_ends(0.004, &[15.0], true);
+}
+
+#[test]
+#[ignore = "3단계의 에너지 전체(0.03 s), --release로 실행"]
+fn attached_ends_conserve_energy_full() {
+    check_attached_ends(0.03, &[1.0, 15.0], false);
+    check_attached_ends(0.03, &[1.0, 15.0], true);
+}
+
+/// 끝을 붙이면 소리가 달라지고, 스트레이너를 끄면 아무 일도 없다.
+#[test]
+fn attached_ends_only_act_with_the_wires_on() {
+    let on = Params {
+        seconds: 0.02,
+        ..Params::default()
+    };
+    let attached = Params {
+        wire_ends_on_head: true,
+        ..on
+    };
+    let (a, b) = (simulate(&on).unwrap(), simulate(&attached).unwrap());
+    assert_ne!(a.pressure, b.pressure);
+    let off = |p: Params| {
+        simulate(&Params {
+            strainer_on: false,
+            ..p
+        })
+        .unwrap()
+        .pressure
+    };
+    assert_eq!(off(on), off(attached));
+}
+
+#[test]
+fn attached_ends_reject_preload_and_extra_options() {
+    let base = Params {
+        seconds: 0.005,
+        wire_ends_on_head: true,
+        ..Params::default()
+    };
+    assert!(simulate(&base).is_ok());
+    for bad in [
+        Params {
+            wire_preload_m: 1.0e-4,
+            ..base
+        },
+        Params {
+            wire_gap_spread_m: 1.0e-5,
+            ..base
+        },
+        Params {
+            wire_sag_m: 1.0e-5,
+            ..base
+        },
+        Params {
+            record_wires: true,
+            ..base
+        },
+        Params {
+            wire_extra: ignd_core::snare::WireExtra {
+                hf_damping_m2_s: 1.0e-4,
+                ..Default::default()
+            },
+            ..base
+        },
+    ] {
+        assert!(simulate(&bad).is_err());
+    }
+}
+
+#[test]
+fn performance_rejects_attached_ends() {
+    use ignd_core::performance::{perform, Performance, Strike};
+    let score = Performance {
+        strikes: vec![Strike {
+            time_s: 0.0,
+            position: [0.0, 0.3],
+            speed_m_s: 5.0,
+        }],
+        ..Performance::default()
+    };
+    let p = Params {
+        seconds: 0.01,
+        wire_ends_on_head: true,
+        ..Params::default()
+    };
+    assert!(perform(&p, &score).is_err());
+}
+
+/// 4단계: 막 손실을 문헌 값으로 바꿔도 감쇠 에너지 합격선은 같다.
+#[test]
+fn literature_head_loss_never_gains_energy() {
+    for (attached, speed_m_s) in [(false, 1.0), (false, 15.0), (true, 15.0)] {
+        for coarse in [false, true] {
+            let base = Params::default();
+            let o = simulate(&Params {
+                fs: 96_000.0,
+                seconds: 0.01,
+                speed_m_s,
+                record_energy: true,
+                wire_ends_on_head: attached,
+                wire_tension_spread: 0.2,
+                head_loss: Some((20.0, 5.0e-4)),
+                wire: ignd_core::snare::Wire {
+                    damping_per_s: 1.0,
+                    ..base.wire
+                },
+                air_volume: coarse.then(|| coarse_c8(true)),
+                ..base
+            })
+            .unwrap();
+            assert!(!o.diverged);
+            assert!(
+                o.max_step_increase < MAX_STEP_INCREASE,
+                "{}",
+                o.max_step_increase
+            );
+        }
+    }
+}
+
+#[test]
+fn head_loss_is_checked() {
+    let base = Params {
+        seconds: 0.005,
+        ..Params::default()
+    };
+    let run = |loss| {
+        simulate(&Params {
+            head_loss: Some(loss),
+            ..base
+        })
+    };
+    assert!(run((20.0, 5.0e-4)).is_ok());
+    // 0.01은 윗막만 격자의 한계를 넘는다(아랫막은 가벼워 안 넘는다).
+    for bad in [
+        (-1.0, 5.0e-4),
+        (20.0, -1.0),
+        (20.0, 0.01),
+        (20.0, 1.0),
+        (f64::NAN, 5.0e-4),
+    ] {
+        assert!(run(bad).is_err());
+    }
+}
+
+#[test]
+fn performance_rejects_the_head_loss() {
+    use ignd_core::performance::{perform, Performance, Strike};
+    let score = Performance {
+        strikes: vec![Strike {
+            time_s: 0.0,
+            position: [0.0, 0.3],
+            speed_m_s: 5.0,
+        }],
+        ..Performance::default()
+    };
+    let p = Params {
+        seconds: 0.01,
+        head_loss: Some((20.0, 5.0e-4)),
+        ..Params::default()
+    };
+    assert!(perform(&p, &score).is_err());
+}
+
+#[test]
+fn head_loss_rates_follow_the_literature_form() {
+    use ignd_core::snare::{head_loss_rates, Head};
+    let head = Head {
+        tension_n_per_m: 3000.0,
+        area_density_kg_m2: 0.106,
+    };
+    let (b0, b1) = head_loss_rates(&head, (20.0, 5.0e-4));
+    assert!((b0 - 10.0).abs() < 1e-12);
+    // γ에서 σ1의 몫 σ1k²/2 = B1ω², ω² = (T/ρ)k²
+    let c2 = 3000.0 / 0.106;
+    assert!((b1 * c2 - 2.5e-4).abs() < 1e-15);
+}
+
+/// σ1 = 0인 막의 부피 진동은 진폭이 exp(−σ0t/2)로 준다(공기·와이어 없음). 두 막 모두 손실이 걸린다.
+#[test]
+fn both_heads_receive_the_loss() {
+    let run = |air| {
+        simulate(&Params {
+            seconds: 0.12,
+            strainer_on: false,
+            air,
+            head_loss: Some((200.0, 0.0)),
+            ..Params::default()
+        })
+        .unwrap()
+    };
+    let power = |z: &[f64], a: f64, b: f64| {
+        let n = z.len() as f64;
+        let w = &z[(a / 0.12 * n) as usize..(b / 0.12 * n) as usize];
+        w.iter().map(|v| v * v).sum::<f64>() / w.len() as f64
+    };
+    // 진폭 100/s, 에너지 200/s: 0.03 s 뒤 exp(−6)
+    let want = (-6.0f64).exp();
+    let alone = run(false);
+    let batter = power(&alone.batter_volume, 0.07, 0.10) / power(&alone.batter_volume, 0.04, 0.07);
+    assert!(
+        batter / want > 0.67 && batter / want < 1.5,
+        "{batter} {want}"
+    );
+    let coupled = run(true);
+    let resonant =
+        power(&coupled.resonant_volume, 0.07, 0.10) / power(&coupled.resonant_volume, 0.04, 0.07);
+    assert!(
+        resonant / want > 0.67 && resonant / want < 1.5,
+        "{resonant} {want}"
+    );
+}
