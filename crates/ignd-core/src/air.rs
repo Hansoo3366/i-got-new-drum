@@ -142,6 +142,11 @@ pub(crate) struct Air {
     /// 직전 압력(에너지 계산용, 기록할 때만)
     previous: Vec<f64>,
     keep_previous: bool,
+    /// 점성 손실 β = cσk [m²]. 0이면 계산하지 않는다.
+    beta: f64,
+    loss: Vec<f64>,
+    /// 칸마다 열린 면(비트 1: x, 2: y, 4: z). 바깥 경계와 막힌 면은 0이다.
+    open: Vec<u8>,
 }
 
 /// 막 격자(노드 위치 x, y와 노드 번호)를 공기 면에 쌍선형으로 잇는다.
@@ -487,7 +492,58 @@ impl Air {
                 Vec::new()
             },
             keep_previous,
+            beta: 0.0,
+            loss: Vec::new(),
+            open: Vec::new(),
         })
+    }
+
+    /// 점성 손실 σ [m]: ∂ttΨ = c²ΔΨ + cσΔ∂tΨ. 균등 격자에서만 쓴다.
+    pub(crate) fn set_viscosity(&mut self, sigma: f64) -> Result<(), String> {
+        if sigma == 0.0 {
+            return Ok(());
+        }
+        let ck = SOUND_SPEED * self.k;
+        if !(sigma > 0.0 && 3.0 * ck * ck + 6.0 * ck * sigma <= self.h * self.h) || self.cfg.graded
+        {
+            return Err("공기 점성이 격자의 안정 조건을 벗어났습니다".into());
+        }
+        self.beta = ck * sigma;
+        self.loss = vec![0.0; self.p.len()];
+        let (nx, ny) = (self.nx, self.ny);
+        let plane = nx * ny;
+        self.open = (0..self.p.len())
+            .map(|c| {
+                let (i, j) = (c % nx, c % plane / nx);
+                u8::from(i > 0) | u8::from(j > 0) << 1 | u8::from(c >= plane) << 2
+            })
+            .collect();
+        for (list, bit) in [
+            (&self.blocked_x, 1u8),
+            (&self.blocked_y, 2),
+            (&self.blocked_z, 4),
+        ] {
+            for c in list.iter().flatten() {
+                self.open[*c] &= !bit;
+            }
+        }
+        Ok(())
+    }
+
+    /// loss = βΔp^n. 열린 면으로만 흐른다.
+    fn viscous_loss(&mut self) {
+        let a = self.beta / (self.h * self.h);
+        let steps = [(1u8, 1), (2, self.nx), (4, self.nx * self.ny)];
+        self.loss.fill(0.0);
+        for (c, open) in self.open.iter().enumerate() {
+            for (bit, step) in steps {
+                if open & bit != 0 {
+                    let q = a * (self.p[c] - self.p[c - step]);
+                    self.loss[c] -= q;
+                    self.loss[c - step] += q;
+                }
+            }
+        }
     }
 
     /// p^n이 두 막에 주는 힘을 un에 더한다(gain = 노드당 힘 1 N의 변위).
@@ -513,6 +569,9 @@ impl Air {
         for e in &mut self.edges {
             e.before = self.p[e.cell];
         }
+        if self.beta != 0.0 {
+            self.viscous_loss();
+        }
         let nz = self.nz;
         let cv = self.k / (AIR_DENSITY * self.h);
         let kappa = AIR_DENSITY * SOUND_SPEED * SOUND_SPEED * self.k / self.h;
@@ -528,6 +587,9 @@ impl Air {
             }
         }
         self.pressure_slab(nz - 1, kappa);
+        for (p, l) in self.p.iter_mut().zip(&self.loss) {
+            *p += l;
+        }
         // 막이 밀어낸 부피. 아래(+)로 움직이면 아래 칸은 눌리고 위 칸은 늘어난다.
         let c = self.cfg;
         let plane = self.nx * self.ny;
@@ -656,7 +718,13 @@ impl Air {
         for e in &self.edges {
             stored += e.state * e.state / e.inertance * self.h * self.dz[e.cell / plane];
         }
-        0.5 * AIR_DENSITY * kinetic
+        // 점성 손실의 이산 항 ¼Cβ|∇p^n|²: 열린 면의 제곱합은 -p·Δp와 같다(loss = βΔp^n).
+        let mut viscous = 0.0;
+        for (p, l) in self.previous.iter().zip(&self.loss) {
+            viscous -= p * l;
+        }
+        0.25 / (AIR_DENSITY * SOUND_SPEED * SOUND_SPEED) * viscous * area * self.h
+            + 0.5 * AIR_DENSITY * kinetic
             + 0.5 / (AIR_DENSITY * SOUND_SPEED * SOUND_SPEED) * potential
             + 0.5 * stored
     }
@@ -758,6 +826,175 @@ mod tests {
         let hz = (n - 1) as f64 / ((crossings[n - 1] - crossings[0]) * k);
         let expected = SOUND_SPEED / (2.0 * DEPTH);
         assert!((hz / expected - 1.0).abs() < 0.02, "{hz} {expected}");
+    }
+
+    /// 닫힌 원통의 축방향 모드 m이 점성으로 진폭 exp(−½cσk²t)만큼 준다. σ = 0이면 줄지 않는다.
+    #[test]
+    fn viscosity_damps_axial_modes_at_the_plane_wave_rate() {
+        let k = 1.0 / 96_000.0;
+        let (nodes, area) = face_nodes(k, None);
+        let cfg = AirVolume {
+            inside: true,
+            outside: false,
+            margin_m: 0.0,
+            absorbing: false,
+            layers: None,
+            graded: false,
+            wall_mass: false,
+        };
+        let g = Geometry {
+            radius: RADIUS,
+            depth: DEPTH,
+            batter: (&nodes, area),
+            resonant: (&nodes, area),
+        };
+        for (mode, sigma) in [(4.0, 5.0e-5), (8.0, 5.0e-5), (8.0, 2.0e-5), (8.0, 0.0)] {
+            let mut air = Air::new(cfg, &g, k, true).unwrap();
+            air.set_viscosity(sigma).unwrap();
+            let plane = air.nx * air.ny;
+            let layers = air.resonant.cells[0].1 / plane - air.batter.cells[0].1 / plane;
+            for (_, below) in &air.batter.cells.clone() {
+                for z in 0..layers {
+                    air.p[below + z * plane] = cos(mode * PI * (z as f64 + 0.5) / layers as f64);
+                }
+            }
+            let zero = vec![0.0; nodes.len()];
+            let mut energy = Vec::new();
+            for step in 0..=500 {
+                air.advance((&zero, &zero), (&zero, &zero));
+                if step == 0 || step == 500 {
+                    energy.push(air.energy());
+                }
+            }
+            let wave = 2.0 / air.h * sin(0.5 * mode * PI / layers as f64);
+            let want = SOUND_SPEED * sigma * wave * wave * 500.0 * k;
+            let got = -crate::math::log10(energy[1] / energy[0]) * std::f64::consts::LN_10;
+            assert!(
+                (got - want).abs() < 0.05 * want + 1e-9,
+                "{mode} {sigma}: {got} {want}"
+            );
+        }
+    }
+
+    /// 점성의 이산 항까지 넣은 에너지는 매 스텝 늘지 않는다(점성이 안정 한계 근처일 때도).
+    #[test]
+    fn viscous_energy_never_grows_at_any_step() {
+        let k = 1.0 / 96_000.0;
+        let (nodes, area) = face_nodes(k, None);
+        let cfg = AirVolume {
+            inside: true,
+            outside: false,
+            margin_m: 0.0,
+            absorbing: false,
+            layers: None,
+            graded: false,
+            wall_mass: false,
+        };
+        let g = Geometry {
+            radius: RADIUS,
+            depth: DEPTH,
+            batter: (&nodes, area),
+            resonant: (&nodes, area),
+        };
+        let mut air = Air::new(cfg, &g, k, true).unwrap();
+        air.set_viscosity(5.0e-5).unwrap();
+        let plane = air.nx * air.ny;
+        let layers = air.resonant.cells[0].1 / plane - air.batter.cells[0].1 / plane;
+        for (_, below) in &air.batter.cells.clone() {
+            for z in 0..layers {
+                air.p[below + z * plane] = cos(5.0 * PI * (z as f64 + 0.5) / layers as f64);
+            }
+        }
+        let zero = vec![0.0; nodes.len()];
+        air.advance((&zero, &zero), (&zero, &zero));
+        let first = air.energy();
+        let mut last = first;
+        for _ in 0..200 {
+            air.advance((&zero, &zero), (&zero, &zero));
+            let now = air.energy();
+            assert!(now - last < 1e-12 * first, "{now} {last}");
+            last = now;
+        }
+        assert!(last < 0.9 * first);
+    }
+
+    /// 공기가 쉘과 막(막힌 면)을 지나 새지 않는다: 안쪽만 채운 압력은 점성이 있어도 바깥으로 나가지 않는다.
+    #[test]
+    fn viscosity_does_not_leak_through_walls() {
+        let k = 1.0 / 96_000.0;
+        let (nodes, area) = face_nodes(k, None);
+        let cfg = AirVolume {
+            inside: true,
+            outside: true,
+            margin_m: 0.03,
+            absorbing: false,
+            layers: None,
+            graded: false,
+            wall_mass: false,
+        };
+        let g = Geometry {
+            radius: RADIUS,
+            depth: DEPTH,
+            batter: (&nodes, area),
+            resonant: (&nodes, area),
+        };
+        let mut air = Air::new(cfg, &g, k, false).unwrap();
+        air.set_viscosity(5.0e-5).unwrap();
+        let plane = air.nx * air.ny;
+        let layers = air.resonant.cells[0].1 / plane - air.batter.cells[0].1 / plane;
+        let mut inner = vec![false; air.p.len()];
+        for (_, below) in &air.batter.cells.clone() {
+            for z in 0..layers {
+                inner[below + z * plane] = true;
+                air.p[below + z * plane] = 1.0 + (z as f64) * 0.1;
+            }
+        }
+        let before: f64 = air.p.iter().sum();
+        let zero = vec![0.0; nodes.len()];
+        for _ in 0..50 {
+            air.advance((&zero, &zero), (&zero, &zero));
+        }
+        for (p, i) in air.p.iter().zip(&inner) {
+            assert!(*i || *p == 0.0);
+        }
+        // 닫힌 공간이라 압력의 합은 그대로다.
+        let after: f64 = air.p.iter().sum();
+        assert!((after / before - 1.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn viscosity_is_limited_by_the_grid() {
+        let k = 1.0 / 96_000.0;
+        let (nodes, area) = face_nodes(k, None);
+        let mut cfg = AirVolume {
+            inside: false,
+            outside: true,
+            margin_m: 0.12,
+            absorbing: true,
+            layers: None,
+            graded: false,
+            wall_mass: false,
+        };
+        let g = Geometry {
+            radius: RADIUS,
+            depth: DEPTH,
+            batter: (&nodes, area),
+            resonant: (&nodes, area),
+        };
+        let mut air = Air::new(cfg, &g, k, false).unwrap();
+        assert!(air.set_viscosity(2.0e-6).is_ok());
+        for bad in [-1.0e-6, 1.0e-3, f64::NAN] {
+            assert!(air.set_viscosity(bad).is_err());
+        }
+        // 여유는 6cσk 몫까지 센다: σ = (h² − 3c²k²)/(6ck) 바로 위는 거부
+        let ck = SOUND_SPEED * k;
+        let limit = (air.h * air.h - 3.0 * ck * ck) / (6.0 * ck);
+        assert!(air.set_viscosity(0.99 * limit).is_ok());
+        assert!(air.set_viscosity(1.01 * limit).is_err());
+        cfg.layers = Some(4);
+        cfg.graded = true;
+        let mut thin = Air::new(cfg, &g, 1.0 / 96_000.0, false).unwrap();
+        assert!(thin.set_viscosity(2.0e-6).is_err());
     }
 
     /// Struve H1(x) (급수, x ≤ 4에서 충분)

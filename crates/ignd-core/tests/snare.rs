@@ -911,3 +911,100 @@ fn both_heads_receive_the_loss() {
         "{resonant} {want}"
     );
 }
+
+/// 5단계: 점성이 있는 3차원 공기는 에너지를 늘리지 않는다(와이어·끝 부착·문헌 손실 포함).
+fn check_viscous_air(seconds: f64, speeds: &[f64], modes: &[(bool, bool)]) {
+    for &(inside, outside) in modes {
+        for &speed_m_s in speeds {
+            for damping in [false, true] {
+                let base = Params::default();
+                let o = simulate(&Params {
+                    fs: 96_000.0,
+                    seconds,
+                    speed_m_s,
+                    damping,
+                    record_energy: true,
+                    air_viscosity_m: 2.0e-6,
+                    wire_ends_on_head: true,
+                    head_loss: Some((20.0, 5.0e-4)),
+                    air_volume: Some(ignd_core::air::AirVolume {
+                        inside,
+                        outside,
+                        margin_m: 0.04,
+                        absorbing: true,
+                        layers: None,
+                        graded: false,
+                        wall_mass: false,
+                    }),
+                    ..base
+                })
+                .unwrap();
+                assert!(!o.diverged);
+                let tag = format!("{inside} {outside} {speed_m_s} {damping}");
+                assert!(
+                    o.max_step_increase < MAX_STEP_INCREASE,
+                    "{tag}: {}",
+                    o.max_step_increase
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn viscous_air_never_gains_energy_short() {
+    check_viscous_air(0.002, &[5.0], &[(true, true)]);
+}
+
+#[test]
+#[ignore = "5단계의 에너지 전체(0.03 s), --release로 실행"]
+fn viscous_air_never_gains_energy_full() {
+    check_viscous_air(
+        0.03,
+        &[1.0, 15.0],
+        &[(true, false), (false, true), (true, true)],
+    );
+}
+
+#[test]
+fn air_viscosity_is_checked_and_changes_the_sound() {
+    let base = with_air(true, true);
+    let a = simulate(&base).unwrap();
+    let b = simulate(&Params {
+        air_viscosity_m: 2.0e-6,
+        ..base
+    })
+    .unwrap();
+    assert_ne!(a.pressure, b.pressure);
+    assert!(simulate(&Params {
+        air_viscosity_m: -1.0e-6,
+        ..base
+    })
+    .is_err());
+    // 3차원 공기가 없으면 거부한다.
+    assert!(simulate(&Params {
+        air_viscosity_m: 2.0e-6,
+        seconds: 0.002,
+        ..Params::default()
+    })
+    .is_err());
+}
+
+#[test]
+fn performance_rejects_the_air_viscosity() {
+    use ignd_core::performance::{perform, Performance, Strike};
+    let score = Performance {
+        strikes: vec![Strike {
+            time_s: 0.0,
+            position: [0.0, 0.3],
+            speed_m_s: 5.0,
+        }],
+        ..Performance::default()
+    };
+    let p = Params {
+        seconds: 0.01,
+        air_viscosity_m: 2.0e-6,
+        ..Params::default()
+    };
+    assert!(perform(&p, &score).is_err());
+}

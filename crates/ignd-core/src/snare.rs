@@ -125,6 +125,8 @@ pub struct Params {
     pub wire_ends_on_head: bool,
     /// 막 손실 (σ0 [1/s], σ1 [m²/s]): −σ0∂t + σ1∂tΔ. 진폭 감쇠는 σ0/2 + σ1k²/2. None이면 기본 B0, B1. 실험용.
     pub head_loss: Option<(f64, f64)>,
+    /// 3차원 공기의 점성 손실 σ [m](`air_volume`과 함께). 실험용, 기본 0.
+    pub air_viscosity_m: f64,
     /// 와이어의 실험용 손실·강성(기본 0, 연주 엔진은 지원하지 않는다).
     pub wire_extra: WireExtra,
     /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
@@ -172,6 +174,7 @@ impl Default for Params {
             wire_sag_m: 0.0,
             wire_ends_on_head: false,
             head_loss: None,
+            air_viscosity_m: 0.0,
             wire_extra: WireExtra::default(),
             record_wires: false,
             air_volume: None,
@@ -1002,10 +1005,15 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                 batter: (&bn, batter.h * batter.h),
                 resonant: (&rn, resonant.h * resonant.h),
             };
-            Some(Air::new(cfg, &g, k, p.record_energy)?)
+            let mut a = Air::new(cfg, &g, k, p.record_energy)?;
+            a.set_viscosity(p.air_viscosity_m)?;
+            Some(a)
         }
         _ => None,
     };
+    if volume_air.is_none() && p.air_viscosity_m != 0.0 {
+        return Err("공기 점성은 3차원 공기에서만 쓸 수 있습니다".into());
+    }
     let scale = 0.5 * mass * p.speed_m_s * p.speed_m_s;
 
     let mut out = Output {

@@ -34,6 +34,8 @@
 | `s3_speak.wav`(끝 부착, 섞음) | "ㅋㅋㅋ 다 스네어 같지가 않다야, ..." |
 | `s4_speak.wav`(막 손실, 섞음) | "... 다 아직 모르겠다 다 별로임" |
 | `one_speak.wav`(한 번 친 소리, 섞음) | "3 > 2 > 4 수준인듯 4는 아예 별로여 3이 제일 낫긴한데 그래도 쫌 부족하긴하다" → NESS > 막 손실 문헌 값(L1W0E1D1) > base |
+| `s5_speak.wav`(안쪽 3차원 공기, 섞음) | "4번이 그나마 제일 나은거같은데" → NESS의 한 번 |
+| `s6_speak.wav`(합 / 차 / 윗막만 / NESS, 섞음) | "4가 가장 가깝고 5가 가장 멈" → 가장 가까운 것 = **차(윗막 − 아랫막)**, 가장 먼 것 = 윗막만. 우리 모델이 NESS보다 위로 뽑힌 첫 결과 |
 
 한 사람, 순서를 알고 들은 의견이다(`ab_speak` 뒤로는 순서를 섞음).
 
@@ -56,6 +58,7 @@
 | 3차원 공기(A3)가 충돌을 줄인다 | 기각(커짐). 21 ms 되살아남은 줄어듦(등록하지 않은 관찰) | "공기(3차원)" |
 | 와이어 끝 부착(3단계) | 등록 기준 미달. 충돌 크기는 세 장력 모두에서 절반쯤으로 줄음(등록하지 않은 관찰), 장력에 민감 | "3단계" |
 | 막 손실·와이어 감쇠·끝·장력 편차 16설정(4단계) | 통과 0/16. 막 손실이 줄무늬와 hf_drop의 큰 요인(주효과) | "4단계" |
+| 안쪽 3차원 공기 + 점성(5단계) | 통과 0/4. 안쪽 공기는 남은 차이를 옮기지 못함, 점성은 11.6 kHz 울림을 없앰, 재질 효과가 가장 큼. 청취는 log.md | "5단계" |
 | 와이어 간격(편차 s 10–100 µm, 처짐 20–320 µm) | 2단계 실패: lf − hf 최대 +6.1(선 +8), 이웃 통과 없음 | "2단계" |
 | 싼 바깥 공기(1단계) | 실패: 첫 방법 V1, B는 V2·V4와 body_mid·**종소리 결함**, C는 V4와 body_mid(nd 8만 V1–V3·V5 통과) | "1단계" |
 
@@ -67,13 +70,15 @@
 - OFF의 0–100 ms 에너지 98–99%가 봉우리 5개다(한 조건, 녹음은 45–80%).
 - 혼합 파일(낮고 짧은 몸통 + 오래 가는 잡음)만 "되게 비슷하다"는 의견을 받았다. 물리 모델에는 이 잡음이 없다.
 
+- **저음 균형(125–250이 작고 250–500이 큰 것)은 윗막 + 아랫막의 합에서만 생긴다**(`adhoc/split5.py`). 윗막만 또는 차(부호 반대)는 녹음의 균형에 가깝다. 비교 대상(근접 마이크)과 우리 Dry(축상 1 m)가 다른 양이라 2–5단계의 body_mid·lf_drop·(가)를 다시 해석해야 한다(log.md "듣는 식").
+
 ## 열린 문제 (우선순위는 사용자가 정함)
 
 1. ON에서 body_mid가 OFF보다 낮은 까닭(와이어가 500–1000 Hz를 더한다는 추측은 미확인).
 2. 고역의 지속(hf_drop 13–31. 센 타격 녹음은 위 16.9·아래 10.7이라 앞의 "5–10"은 전체 중앙값). 와이어의 마찰·간격·굽힘이 만드는 지속 잡음은 이 모델에 없다.
 3. (몸통 × 고역 시험: D가 가장 가깝고 ON 고역을 가진 둘이 별로라는 의견. 등록한 읽는 법은 "둘 다"이고 고역을 더 가리키지만 한 번의 의견이라 약하다. 고역의 크기·길이·모양 중 무엇인지는 모름) 혼합의 효과가 몸통인지 잡음인지: ON의 고역만 길게 한 ③은 가장 별로, OFF 몸통 + 합성 잡음 ④가 가장 가깝다는 의견(④는 둘을 같이 바꿔 아직 가르지 못함).
    새 단서: 125–250 Hz의 비율이 작고 250–500 Hz가 크다(잰 마이크 3개와 세기 2개에서 성립). 와이어 ON과 OFF의 차이이고 기전은 모른다.
-4. 3차원 공동(A1·A3)의 10–12 kHz 울림이 물리인지 수치 결함인지 확인하지 않았다. "고역 2.4배"는 근거로 쓰지 않는다.
+4. 3차원 공동(A1·A3)의 10–12 kHz 울림은 점성 손실(σ_a 2e-6 m)을 넣으면 사라진다(5단계). 그 전의 값은 그대로 근거로 쓰지 않는다. "고역 2.4배"는 근거로 쓰지 않는다.
 5. C의 속도(V4)와 body_mid. C는 A2와 같은 몸통을 약 7배 빠르게 내지만 프리뷰 예산에는 못 미친다.
 6. 와이어 줄 간격이 격자 칸과 같아 ON 값은 샘플레이트 사이에서 비교할 수 없다.
 7. 듣는 모델(Gemini 계열)의 답은 등록한 조건을 어겨(대조 순음을 톰이라 함) 버렸다.
@@ -90,9 +95,9 @@
 
 - 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(무시 14건은 `-- --ignored`).
 - 실험 실행: `cargo run --release -p ignd-cli --example <이름>`, 이름은 g1_snare, g1_offaxis, g1_stick_wire, g1_contact, g1_checks, g1_tension,
-  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4. 결과는 `target/out/`(git 밖).
+  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분). 결과는 `target/out/`(git 밖).
 - 판정 도구: `python3 -I experiments/tools/<이름>.py`(attack_metrics, split_checks, forced_report, wire_init_report, revival_report, air_report,
-  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
+  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
 - `experiments/tools/adhoc/`은 임시 폴더에서 쓴 스크립트의 사본이다(경로만 상대 경로로 바꿈, 정리되지 않음, 이미 지운 파일을 읽는 것이 있음).
   `rust/hash.rs`와 `hash_expected.txt`가 기본값 비트 일치 확인이다. `mut*.py`는 변이 시험이다.
 - `experiments/notes/`: 외부 검토 질문지와 답, 듣는 모델에 물은 질문·답·정답, 청취 파일의 sha256. 청취 파일 자체는 `target/out/`에만 있고
@@ -106,3 +111,4 @@
 - 2단계(`g1_stage2`, `wire_sag_m`, `stage2_report.py`)와 그 청취까지 `8f1e5ac` 다음 커밋에 들어 있다.
 - `adhoc/`의 `rv.py`, `fl.py`, `h2.py`는 받은 글의 스크립트이고 절대 경로만 상대 경로로 바꿨다(저장소 맨 위에서 실행).
 - 3단계(끝 부착), 4단계(막 손실), 진단 청취(`ab_*`, `s3_*`, `s4_*`, `one_*`)는 `6a9972f` 다음 커밋에 들어 있다. NESS 예제와 논문 PDF는 저장소에 넣지 않았다.
+- 5단계(안쪽 3차원 공기 + 점성), 진단 청취(`s5_*`, `s6_*`), 듣는 식의 관찰은 `f99ad54` 다음 커밋에 들어 있다.
