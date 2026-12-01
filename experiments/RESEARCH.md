@@ -1,4 +1,4 @@
-# 연구 기록 색인 (2026-11-30)
+# 연구 기록 색인 (2026-12-01)
 
 원본 기록은 `experiments/log.md`(사전 등록·결과·정정이 시간순). 이 문서는 길잡이일 뿐이고 숫자가 다르면 log.md가 맞다.
 
@@ -8,7 +8,8 @@
 - 물리 구현(G1 등록 기준): 클릭 Guard의 첫 설계(F3)만 실패로 남고 F3b로 다시 등록해 통과했다. 기획서 4.3의 접선 마찰은 없다
   (굽힘 강성·접촉 손실은 실험 옵션으로만 있고 기본값은 끔).
 - 속도: 프리뷰 예산(2 s)은 G0.5의 단일 스레드 조건에서 불합격(12절 fallback으로 채택). 바깥 공기를 넣은 후보들은 모두 초과(불합격).
-- 채택한 것이 없다: 기본값·연주 엔진·렌더는 공기 실험 이전과 비트 단위로 같다.
+- 채택한 것이 없다: 기본값·연주 엔진·렌더는 공기 실험 이전과 비트 단위로 같다(`wire_sag_m` 옵션이 늘었으나 기본은 0).
+- **2단계(와이어 간격 편차·처짐)는 통과한 설정이 0개**다. 잡음이 몸통보다 오래 남게 하지 못했다.
 
 ## 사용자 청취 의견 (원문, 시간순)
 
@@ -23,6 +24,9 @@
 | `snare_cmp_cheap_air.wav`(B4) | "3은 아예 달라 무슨 종소린데?" → 7.6 kHz 수치 결함을 귀로 찾음 |
 | `snare_cmp_a2.wav`(정밀한 바깥 공기) | "3이 좀 비슷한거같다 그나마" |
 | `snare_cmp_c4.wav`(싼 바깥 공기 C) | "흠 여전히 스네어같이 들리지는 않네" (③과 ④가 같은지는 답이 없음) |
+
+| `snare_split_test.wav`(① 녹음 ② C4 ON ③ ON의 고역만 길게 ④ OFF + 합성 잡음) | "4가 가장 가깝다 3이 제일 별로" |
+| `snare_cmp_s2.wav`(2단계, ① 녹음 ② C8 ③ 처짐 g40) | "모르겠다 같아" |
 
 한 사람, 순서를 알고 들은 의견이다(블라인드 아님).
 
@@ -42,6 +46,7 @@
 | 와이어 왕복 주기(P1) | 판정 불가 | "되살아남" |
 | 감쇠 σ0·σ1, 굽힘 강성, 접촉 손실 | 충돌을 없애지 못함 | "되살아남" |
 | 3차원 공기(A3)가 충돌을 줄인다 | 기각(커짐). 21 ms 되살아남은 줄어듦(등록하지 않은 관찰) | "공기(3차원)" |
+| 와이어 간격(편차 s 10–100 µm, 처짐 20–320 µm) | 2단계 실패: lf − hf 최대 +6.1(선 +8), 이웃 통과 없음 | "2단계" |
 | 싼 바깥 공기(1단계) | 실패: 첫 방법 V1, B는 V2·V4와 body_mid·**종소리 결함**, C는 V4와 body_mid(nd 8만 V1–V3·V5 통과) | "1단계" |
 
 ## 확인한 관찰 (원인이 아님)
@@ -55,8 +60,9 @@
 ## 열린 문제 (우선순위는 사용자가 정함)
 
 1. ON에서 body_mid가 OFF보다 낮은 까닭(와이어가 500–1000 Hz를 더한다는 추측은 미확인).
-2. 고역의 지속(hf_drop 13–31 대 녹음 5–10). 와이어의 마찰·간격·굽힘이 만드는 지속 잡음은 이 모델에 없다.
-3. 혼합 ③의 효과가 몸통 때문인지 잡음 때문인지 나누는 실험을 하지 않았다.
+2. 고역의 지속(hf_drop 13–31. 센 타격 녹음은 위 16.9·아래 10.7이라 앞의 "5–10"은 전체 중앙값). 와이어의 마찰·간격·굽힘이 만드는 지속 잡음은 이 모델에 없다.
+3. 혼합의 효과가 몸통인지 잡음인지: ON의 고역만 길게 한 ③은 가장 별로, OFF 몸통 + 합성 잡음 ④가 가장 가깝다는 의견(④는 둘을 같이 바꿔 아직 가르지 못함).
+   새 단서: 125–250 Hz의 비율이 작고 250–500 Hz가 크다(잰 마이크 3개와 세기 2개에서 성립). 와이어 ON과 OFF의 차이이고 기전은 모른다.
 4. 3차원 공동(A1·A3)의 10–12 kHz 울림이 물리인지 수치 결함인지 확인하지 않았다. "고역 2.4배"는 근거로 쓰지 않는다.
 5. C의 속도(V4)와 body_mid. C는 A2와 같은 몸통을 약 7배 빠르게 내지만 프리뷰 예산에는 못 미친다.
 6. 와이어 줄 간격이 격자 칸과 같아 ON 값은 샘플레이트 사이에서 비교할 수 없다.
@@ -74,9 +80,9 @@
 
 - 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(무시 14건은 `-- --ignored`).
 - 실험 실행: `cargo run --release -p ignd-cli --example <이름>`, 이름은 g1_snare, g1_offaxis, g1_stick_wire, g1_contact, g1_checks, g1_tension,
-  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`). 결과는 `target/out/`(git 밖).
+  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2. 결과는 `target/out/`(git 밖).
 - 판정 도구: `python3 -I experiments/tools/<이름>.py`(attack_metrics, split_checks, forced_report, wire_init_report, revival_report, air_report,
-  drum_metrics, cheap_air_report, cheap_air_c_report). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
+  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
 - `experiments/tools/adhoc/`은 임시 폴더에서 쓴 스크립트의 사본이다(경로만 상대 경로로 바꿈, 정리되지 않음, 이미 지운 파일을 읽는 것이 있음).
   `rust/hash.rs`와 `hash_expected.txt`가 기본값 비트 일치 확인이다. `mut*.py`는 변이 시험이다.
 - `experiments/notes/`: 외부 검토 질문지와 답, 듣는 모델에 물은 질문·답·정답, 청취 파일의 sha256. 청취 파일 자체는 `target/out/`에만 있고
@@ -87,3 +93,5 @@
 
 - 기획서 `i_got_new_drum_prd_v2_8.md`는 고치지 않았다(shasum d9965cf0…). `i_got_new_drum_prd_v2_7.md`는 일부러 추적하지 않는다.
 - 공기 실험과 1단계, 이 기록은 `79cf78c` 다음 커밋에 함께 들어 있다.
+- 2단계(`g1_stage2`, `wire_sag_m`, `stage2_report.py`)와 그 청취까지 `8f1e5ac` 다음 커밋에 들어 있다.
+- `adhoc/`의 `rv.py`, `fl.py`, `h2.py`는 받은 글의 스크립트이고 절대 경로만 상대 경로로 바꿨다(저장소 맨 위에서 실행).

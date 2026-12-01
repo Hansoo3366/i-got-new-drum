@@ -539,3 +539,119 @@ fn wall_mass_rejects_tension_modulation() {
     p.tension_modulation = 1.0e5;
     assert!(simulate(&p).is_err());
 }
+
+fn coarse_c8(damping: bool) -> ignd_core::air::AirVolume {
+    ignd_core::air::AirVolume {
+        inside: false,
+        outside: true,
+        margin_m: 0.04,
+        absorbing: damping,
+        layers: Some(8),
+        graded: false,
+        wall_mass: true,
+    }
+}
+
+/// 2단계: 처짐(포물선 간격)과 줄별 간격 편차가 있어도 에너지 합격선은 같다.
+#[test]
+fn wire_gap_energy_is_conserved_with_coarse_air() {
+    for (wire_sag_m, wire_gap_spread_m) in [(8.0e-5, 0.0), (0.0, 1.0e-4), (8.0e-5, 1.0e-4)] {
+        for speed_m_s in [1.0, 15.0] {
+            for damping in [false, true] {
+                let o = simulate(&Params {
+                    fs: 96_000.0,
+                    seconds: 0.01,
+                    speed_m_s,
+                    damping,
+                    record_energy: true,
+                    wire_sag_m,
+                    wire_gap_spread_m,
+                    air_volume: Some(coarse_c8(damping)),
+                    ..Params::default()
+                })
+                .unwrap();
+                assert!(!o.diverged);
+                assert!(o.wire_contacts > 0, "{wire_sag_m} {wire_gap_spread_m}");
+                let tag = format!("{wire_sag_m} {wire_gap_spread_m} {speed_m_s}");
+                if damping {
+                    assert!(
+                        o.max_step_increase < MAX_STEP_INCREASE,
+                        "{tag}: {}",
+                        o.max_step_increase
+                    );
+                } else {
+                    assert!(o.energy_drift < MAX_DRIFT, "{tag}: {}", o.energy_drift);
+                }
+            }
+        }
+    }
+}
+
+/// 처짐은 간격이다: 커질수록 닿는 일이 줄고, 지나치게 크면 닿지 않는다.
+#[test]
+fn wire_sag_opens_a_gap_under_the_head() {
+    let contacts = |wire_sag_m| {
+        simulate(&Params {
+            seconds: 0.03,
+            speed_m_s: 5.0,
+            wire_sag_m,
+            ..Params::default()
+        })
+        .unwrap()
+        .wire_contacts
+    };
+    let (none, small, huge) = (contacts(0.0), contacts(1.0e-4), contacts(5.0e-2));
+    assert!(small > 0 && small < none, "{none} {small}");
+    assert!(huge < small / 2, "{small} {huge}");
+}
+
+#[test]
+fn wire_sag_is_rejected_with_extra_wire_properties() {
+    let p = Params {
+        wire_sag_m: 1.0e-4,
+        wire_extra: ignd_core::snare::WireExtra {
+            contact_loss_s_m: 0.1,
+            ..Default::default()
+        },
+        ..Params::default()
+    };
+    assert!(simulate(&p).is_err());
+}
+
+#[test]
+fn performance_rejects_the_wire_sag() {
+    use ignd_core::performance::{perform, Performance, Strike};
+    let score = Performance {
+        strikes: vec![Strike {
+            time_s: 0.0,
+            position: [0.0, 0.3],
+            speed_m_s: 5.0,
+        }],
+        ..Performance::default()
+    };
+    let p = Params {
+        seconds: 0.01,
+        ..Params::default()
+    };
+    assert!(perform(&p, &score).is_ok());
+    assert!(perform(
+        &Params {
+            wire_sag_m: 1.0e-4,
+            ..p
+        },
+        &score
+    )
+    .is_err());
+}
+
+/// 처짐의 모양: 끝에서 0, 가운데에서 sag, 1/4 지점에서 0.75·sag, 예압은 더해진다.
+#[test]
+fn wire_gap_is_a_parabola() {
+    use ignd_core::snare::gap_at;
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-15, "{a} {b}");
+    close(gap_at(0, 7, 0.0, 8.0e-5), 0.0);
+    close(gap_at(8, 7, 0.0, 8.0e-5), 0.0);
+    close(gap_at(4, 7, 0.0, 8.0e-5), -8.0e-5);
+    close(gap_at(2, 7, 0.0, 8.0e-5), -6.0e-5);
+    close(gap_at(6, 7, 3.0e-5, 8.0e-5), -3.0e-5);
+}

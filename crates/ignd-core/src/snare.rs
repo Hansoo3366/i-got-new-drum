@@ -119,6 +119,8 @@ pub struct Params {
     pub wire_gap_spread_m: f64,
     /// 줄별 장력 편차의 크기(비율).
     pub wire_tension_spread: f64,
+    /// 줄 가운데가 아랫막에서 떨어진 거리 [m] (포물선 간격 −sag·4ξ(1−ξ), 끝은 0). 실험용, 기본 0.
+    pub wire_sag_m: f64,
     /// 와이어의 실험용 손실·강성(기본 0, 연주 엔진은 지원하지 않는다).
     pub wire_extra: WireExtra,
     /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
@@ -163,6 +165,7 @@ impl Default for Params {
             wire_preload_m: 0.0,
             wire_gap_spread_m: 0.0,
             wire_tension_spread: 0.0,
+            wire_sag_m: 0.0,
             wire_extra: WireExtra::default(),
             record_wires: false,
             air_volume: None,
@@ -611,6 +614,12 @@ fn mode_coefficients(hz: f64, k: f64, damping: bool) -> (f64, f64) {
     (1.0 / (1.0 + z), w * w * k * k)
 }
 
+/// 줄의 노드 c(1..=nodes)의 간격 [m]: 예압 − 포물선 처짐. 끝(c = 0, nodes + 1)에서 처짐은 0이다.
+pub fn gap_at(c: usize, nodes: usize, preload_m: f64, sag_m: f64) -> f64 {
+    let xi = c as f64 / (nodes + 1) as f64;
+    preload_m - sag_m * 4.0 * xi * (1.0 - xi)
+}
+
 pub fn simulate(p: &Params) -> Result<Output, String> {
     simulate_with(p, &[])
 }
@@ -697,6 +706,14 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
     let preload: Vec<f64> = (0..strands)
         .map(|t| p.wire_preload_m + p.wire_gap_spread_m * sequence(t, 0.618_033_988_749_894_9))
         .collect();
+    // 노드별 간격: 예압 − 처짐
+    let mut gap = vec![0.0; stride * strands];
+    for (i, g) in gap.iter_mut().enumerate() {
+        let (t, c) = (i / stride, i % stride);
+        if c >= 1 && c <= wn {
+            *g = gap_at(c, wn, preload[t], p.wire_sag_m);
+        }
+    }
     let wlam: Vec<f64> = (0..strands)
         .map(|t| {
             let tension =
@@ -712,7 +729,7 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
     let wcell = w.density_kg_m * h;
     let extra = p.wire_extra;
     let has_extra = extra != WireExtra::default();
-    if has_extra && preload.iter().any(|d| *d != 0.0) {
+    if has_extra && gap.iter().any(|d| *d != 0.0) {
         return Err("와이어 실험 물성은 예압과 함께 쓸 수 없습니다".into());
     }
     let bend = extra.bending_n_m2 / w.density_kg_m * k * k / (h * h * h * h);
@@ -749,7 +766,7 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
     );
 
     // 예압이 있으면 강한 감쇠로 정지할 때까지 이완한 정적 평형에서 시작한다(본 계산과 같은 접촉식, 공기 압력 0).
-    let has_preload = preload.iter().any(|d| *d != 0.0);
+    let has_preload = gap.iter().any(|d| *d != 0.0);
     let mut static_dv = 0.0;
     let mut static_energy = 0.0;
     if strands > 0 && has_preload {
@@ -772,18 +789,18 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
                         am * (2.0 * resonant.u[q] - (1.0 - bm * k) * resonant.up[q] + lam_r * lu);
                 }
             }
-            for t in 0..strands {
+            for (t, lam) in wlam.iter().enumerate() {
                 let r = t * stride;
                 for c in 1..=wn {
                     let i = r + c;
                     let lw = ww[i - 1] + ww[i + 1] - 2.0 * ww[i];
-                    wx[i] = aw * (2.0 * ww[i] - (1.0 - bw * k) * wp[i] + wlam[t] * lw);
+                    wx[i] = aw * (2.0 * ww[i] - (1.0 - bw * k) * wp[i] + *lam * lw);
                 }
                 for c in 1..=wn {
                     let i = r + c;
                     let node = row_of(t) * n + col_of(c - 1);
-                    let e = resonant.up[node] - wp[i] + preload[t];
-                    let s = resonant.un[node] - wx[i] + preload[t] - e;
+                    let e = resonant.up[node] - wp[i] + gap[i];
+                    let s = resonant.un[node] - wx[i] + gap[i] - e;
                     let f = law_w.solve(e, s, gmr + gwr);
                     resonant.un[node] -= gmr * f;
                     wx[i] += gwr * f;
@@ -815,13 +832,13 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         resonant.prime_rings();
         resonant.un.copy_from_slice(&resonant.u);
         static_energy = resonant.kinetic_and_potential(c2r, b1, k);
-        for t in 0..strands {
+        for (t, lam) in wlam.iter().enumerate() {
             for c in 1..=wn {
                 let i = t * stride + c;
                 let lap = 2.0 * ww[i] - ww[i - 1] - ww[i + 1];
-                static_energy += 0.5 * wlam[t] * wcell / (k * k) * ww[i] * lap;
+                static_energy += 0.5 * *lam * wcell / (k * k) * ww[i] * lap;
                 let node = row_of(t) * n + col_of(c - 1);
-                static_energy += law_w.potential(resonant.u[node] - ww[i] + preload[t]);
+                static_energy += law_w.potential(resonant.u[node] - ww[i] + gap[i]);
             }
         }
         resonant.un.fill(0.0);
@@ -1034,21 +1051,21 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         out.strike_force.push(fs);
         // 와이어(아랫막): 노드마다 독립인 스칼라 식
         let mut wire_total = 0.0;
-        for (t, offset) in preload.iter().enumerate() {
+        for t in 0..strands {
             let r = t * stride;
             let row = row_of(t) * n;
             let mut strand_total = 0.0;
             for c in 1..=wn {
                 let i = r + c;
                 let node = row + col_of(c - 1);
-                let e = resonant.up[node] - wp[i] + offset;
-                let s = resonant.un[node] - wx[i] + offset - e;
+                let e = resonant.up[node] - wp[i] + gap[i];
+                let s = resonant.un[node] - wx[i] + gap[i] - e;
                 let g = resonant.gain + gw;
                 let f = if chi == 0.0 {
                     law_w.solve(e, s, g)
                 } else {
                     // f = F(s) + c·s, c = χK[e₀]^1.5/2k (현재 관통 e₀). s = s_free - g·f 를 F만 남겨 푼다.
-                    let c = chi * law_w.force(resonant.u[node] - ww[i] + offset) / (2.0 * k);
+                    let c = chi * law_w.force(resonant.u[node] - ww[i] + gap[i]) / (2.0 * k);
                     let d = 1.0 / (1.0 + g * c);
                     let cons = law_w.solve(e, s * d, g * d);
                     cons + c * (s * d - g * d * cons)
@@ -1089,22 +1106,22 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
             }
             let dv_new = batter.node_sum(&batter.un) - resonant.node_sum(&resonant.un) - static_dv;
             e += 0.5 * air * dv * dv_new;
-            for t in 0..strands {
+            for (t, lam) in wlam.iter().enumerate() {
                 if has_extra {
                     let row = t * stride..(t + 1) * stride;
-                    e += wire_energy(&ww[row.clone()], &wx[row], wcell, wlam[t], bend, hf, k);
+                    e += wire_energy(&ww[row.clone()], &wx[row], wcell, *lam, bend, hf, k);
                 }
                 for c in 1..=wn {
                     let i = t * stride + c;
                     if !has_extra {
                         let v = (wx[i] - ww[i]) / k;
                         let lap = 2.0 * wx[i] - wx[i - 1] - wx[i + 1];
-                        e += wcell * 0.5 * v * v + 0.5 * wlam[t] * wcell / (k * k) * ww[i] * lap;
+                        e += wcell * 0.5 * v * v + 0.5 * *lam * wcell / (k * k) * ww[i] * lap;
                     }
                     let node = row_of(t) * n + col_of(c - 1);
                     e += 0.5
-                        * (law_w.potential(resonant.un[node] - wx[i] + preload[t])
-                            + law_w.potential(resonant.u[node] - ww[i] + preload[t]));
+                        * (law_w.potential(resonant.un[node] - wx[i] + gap[i])
+                            + law_w.potential(resonant.u[node] - ww[i] + gap[i]));
                 }
             }
             if let Some(a) = &volume_air {
