@@ -498,6 +498,51 @@ impl Air {
         })
     }
 
+    /// 바깥 공기의 점 (x, y, 윗막 위 높이 z)의 압력을 칸 8개의 가중합으로 나타낸다(삼선형).
+    /// 윗막 위나 아랫막 아래로 한 칸 이상 떨어진, 격자 안의 점만 받는다.
+    pub(crate) fn mic(&self, at: [f64; 3], depth: f64) -> Result<[(usize, f64); 8], String> {
+        let plane = self.nx * self.ny;
+        let top = self.batter.cells[0].1 / plane;
+        let above = at[2] >= self.h;
+        let below = -at[2] - depth >= self.h;
+        let g = [
+            at[0] / self.h + self.nx as f64 / 2.0 - 0.5,
+            at[1] / self.h + self.ny as f64 / 2.0 - 0.5,
+            top as f64 - at[2] / self.h - 0.5,
+        ];
+        let inside = |q: f64, n: usize| q >= 0.0 && q + 1.0 < n as f64;
+        if !self.cfg.outside
+            || self.cfg.graded
+            || !(above || below)
+            || !(inside(g[0], self.nx) && inside(g[1], self.ny) && inside(g[2], self.nz))
+        {
+            return Err(
+                "마이크는 균등 격자의 바깥 공기 안, 막에서 한 칸 이상 떨어져야 합니다".into(),
+            );
+        }
+        let mut out = [(0, 0.0); 8];
+        for (q, o) in out.iter_mut().enumerate() {
+            let mut cell = 0;
+            let mut weight = 1.0;
+            for (axis, stride) in [(0, 1), (1, self.nx), (2, plane)] {
+                let (i, f) = (g[axis].floor(), g[axis] - g[axis].floor());
+                let next = q >> axis & 1;
+                cell += (i as usize + next) * stride;
+                weight *= if next == 1 { f } else { 1.0 - f };
+            }
+            *o = (cell, weight);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn pressure_at(&self, mic: &[(usize, f64); 8]) -> f64 {
+        let mut sum = 0.0;
+        for (c, w) in mic {
+            sum += w * self.p[*c];
+        }
+        sum
+    }
+
     /// 점성 손실 σ [m]: ∂ttΨ = c²ΔΨ + cσΔ∂tΨ. 균등 격자에서만 쓴다.
     pub(crate) fn set_viscosity(&mut self, sigma: f64) -> Result<(), String> {
         if sigma == 0.0 {
@@ -916,6 +961,63 @@ mod tests {
             last = now;
         }
         assert!(last < 0.9 * first);
+    }
+
+    /// 마이크의 보간은 선형 장에서 정확하고, 막·쉘 안·격자 밖·한 칸보다 가까운 점은 거부한다.
+    #[test]
+    fn mic_interpolates_a_linear_field_and_rejects_bad_points() {
+        let k = 1.0 / 96_000.0;
+        let (nodes, area) = face_nodes(k, None);
+        let mut cfg = AirVolume {
+            inside: false,
+            outside: true,
+            margin_m: 0.12,
+            absorbing: true,
+            layers: None,
+            graded: false,
+            wall_mass: false,
+        };
+        let g = Geometry {
+            radius: RADIUS,
+            depth: DEPTH,
+            batter: (&nodes, area),
+            resonant: (&nodes, area),
+        };
+        let mut air = Air::new(cfg, &g, k, false).unwrap();
+        let (nx, ny, h) = (air.nx, air.ny, air.h);
+        let top = air.batter.cells[0].1 / (nx * ny);
+        for c in 0..air.p.len() {
+            let x = ((c % nx) as f64 - nx as f64 / 2.0 + 0.5) * h;
+            let y = ((c / nx % ny) as f64 - ny as f64 / 2.0 + 0.5) * h;
+            let z = (top as f64 - (c / (nx * ny)) as f64 - 0.5) * h;
+            air.p[c] = 1.0 + 2.0 * x - 3.0 * y + 5.0 * z;
+        }
+        for at in [
+            [0.12, -0.03, 0.05],
+            [0.0, 0.1, -DEPTH - 0.05],
+            [-0.07, 0.011, 0.0071],
+        ] {
+            let m = air.mic(at, DEPTH).unwrap();
+            let want = 1.0 + 2.0 * at[0] - 3.0 * at[1] + 5.0 * at[2];
+            assert!((air.pressure_at(&m) - want).abs() < 1e-12, "{at:?}");
+        }
+        for bad in [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.5 * h],
+            [0.0, 0.0, -0.05],
+            [0.0, 0.0, -DEPTH - 0.5 * h],
+            [0.0, 0.0, 0.5],
+            [0.0, 0.0, -DEPTH - 0.5],
+            [1.0, 0.0, 0.05],
+            [0.0, -1.0, 0.05],
+            [f64::NAN, 0.0, 0.05],
+        ] {
+            assert!(air.mic(bad, DEPTH).is_err(), "{bad:?}");
+        }
+        cfg.outside = false;
+        cfg.inside = true;
+        let closed = Air::new(cfg, &g, k, false).unwrap();
+        assert!(closed.mic([0.0, 0.0, 0.01], DEPTH).is_err());
     }
 
     /// 공기가 쉘과 막(막힌 면)을 지나 새지 않는다: 안쪽만 채운 압력은 점성이 있어도 바깥으로 나가지 않는다.

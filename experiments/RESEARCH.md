@@ -5,6 +5,7 @@
 ## 지금의 결론
 
 - **소리: 스네어로 들리지 않는다(미해결).** 원인은 확정하지 못했다. 사용자의 마지막 의견(1단계 C까지 들은 뒤, 원문): "흠 여전히 스네어같이 들리지는 않네".
+- **가장 좋은 의견을 받은 구성(2026-12-01, 채택 아님):** 4단계 재질(막 손실 문헌 값, 끝 부착, 장력 편차 0.2) + 안팎 3차원 공기 + 점성 + 가상 윗마이크 − 아랫마이크(6단계 P1 믹스). 숫자 기준은 미달(윗 7/11, 아래 4/11).
 - 물리 구현(G1 등록 기준): 클릭 Guard의 첫 설계(F3)만 실패로 남고 F3b로 다시 등록해 통과했다. 기획서 4.3의 접선 마찰은 없다
   (굽힘 강성·접촉 손실은 실험 옵션으로만 있고 기본값은 끔).
 - 속도: 프리뷰 예산(2 s)은 G0.5의 단일 스레드 조건에서 불합격(12절 fallback으로 채택). 바깥 공기를 넣은 후보들은 모두 초과(불합격).
@@ -36,6 +37,7 @@
 | `one_speak.wav`(한 번 친 소리, 섞음) | "3 > 2 > 4 수준인듯 4는 아예 별로여 3이 제일 낫긴한데 그래도 쫌 부족하긴하다" → NESS > 막 손실 문헌 값(L1W0E1D1) > base |
 | `s5_speak.wav`(안쪽 3차원 공기, 섞음) | "4번이 그나마 제일 나은거같은데" → NESS의 한 번 |
 | `s6_speak.wav`(합 / 차 / 윗막만 / NESS, 섞음) | "4가 가장 가깝고 5가 가장 멈" → 가장 가까운 것 = **차(윗막 − 아랫막)**, 가장 먼 것 = 윗막만. 우리 모델이 NESS보다 위로 뽑힌 첫 결과 |
+| `s7_speak.wav`(P1 윗마이크 / P1 믹스 / 차 / NESS, 섞음) | "오? 5번이 최고다" → **P1 믹스(가상 윗마이크 − 아랫마이크, 문헌 재질)**. 정답을 연 뒤에 "가장 먼건 3번"(NESS) |
 
 한 사람, 순서를 알고 들은 의견이다(`ab_speak` 뒤로는 순서를 섞음).
 
@@ -59,6 +61,7 @@
 | 와이어 끝 부착(3단계) | 등록 기준 미달. 충돌 크기는 세 장력 모두에서 절반쯤으로 줄음(등록하지 않은 관찰), 장력에 민감 | "3단계" |
 | 막 손실·와이어 감쇠·끝·장력 편차 16설정(4단계) | 통과 0/16. 막 손실이 줄무늬와 hf_drop의 큰 요인(주효과) | "4단계" |
 | 안쪽 3차원 공기 + 점성(5단계) | 통과 0/4. 안쪽 공기는 남은 차이를 옮기지 못함, 점성은 11.6 kHz 울림을 없앰, 재질 효과가 가장 큼. 청취는 log.md | "5단계" |
+| 공기장의 가상 마이크(6단계) | 등록 기준 미달(윗 7/11, 아래 4/11, 선 9). 음성 대조 2–3. 재질과 듣는 식이 둘 다 있어야 윗마이크가 녹음에 가까워짐 | "6단계" |
 | 와이어 간격(편차 s 10–100 µm, 처짐 20–320 µm) | 2단계 실패: lf − hf 최대 +6.1(선 +8), 이웃 통과 없음 | "2단계" |
 | 싼 바깥 공기(1단계) | 실패: 첫 방법 V1, B는 V2·V4와 body_mid·**종소리 결함**, C는 V4와 body_mid(nd 8만 V1–V3·V5 통과) | "1단계" |
 
@@ -95,9 +98,9 @@
 
 - 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(무시 14건은 `-- --ignored`).
 - 실험 실행: `cargo run --release -p ignd-cli --example <이름>`, 이름은 g1_snare, g1_offaxis, g1_stick_wire, g1_contact, g1_checks, g1_tension,
-  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분). 결과는 `target/out/`(git 밖).
+  g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분), g1_stage6(14분). 결과는 `target/out/`(git 밖).
 - 판정 도구: `python3 -I experiments/tools/<이름>.py`(attack_metrics, split_checks, forced_report, wire_init_report, revival_report, air_report,
-  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
+  drum_metrics, cheap_air_report, cheap_air_c_report, stage2_report, stage3_report, stage4_report, stage5_report, stage6_report, stripes). numpy만 필요. 참조 녹음은 `reference-data/drskit/`(git 밖, DRSKit 2.1, CC-BY-4.0).
 - `experiments/tools/adhoc/`은 임시 폴더에서 쓴 스크립트의 사본이다(경로만 상대 경로로 바꿈, 정리되지 않음, 이미 지운 파일을 읽는 것이 있음).
   `rust/hash.rs`와 `hash_expected.txt`가 기본값 비트 일치 확인이다. `mut*.py`는 변이 시험이다.
 - `experiments/notes/`: 외부 검토 질문지와 답, 듣는 모델에 물은 질문·답·정답, 청취 파일의 sha256. 청취 파일 자체는 `target/out/`에만 있고
@@ -112,3 +115,4 @@
 - `adhoc/`의 `rv.py`, `fl.py`, `h2.py`는 받은 글의 스크립트이고 절대 경로만 상대 경로로 바꿨다(저장소 맨 위에서 실행).
 - 3단계(끝 부착), 4단계(막 손실), 진단 청취(`ab_*`, `s3_*`, `s4_*`, `one_*`)는 `6a9972f` 다음 커밋에 들어 있다. NESS 예제와 논문 PDF는 저장소에 넣지 않았다.
 - 5단계(안쪽 3차원 공기 + 점성), 진단 청취(`s5_*`, `s6_*`), 듣는 식의 관찰은 `f99ad54` 다음 커밋에 들어 있다.
+- 6단계(가상 마이크)와 그 청취는 `dd2ae0d` 다음 커밋에 들어 있다.

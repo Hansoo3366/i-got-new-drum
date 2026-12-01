@@ -1008,3 +1008,58 @@ fn performance_rejects_the_air_viscosity() {
     };
     assert!(perform(&p, &score).is_err());
 }
+
+/// 6단계: 마이크를 켜도 다른 출력은 비트까지 같고, 점마다 한 줄을 낸다. 공기가 없으면 거부한다.
+#[test]
+fn mics_only_add_an_output() {
+    use ignd_core::snare::simulate_with_mics;
+    let p = with_air(false, true);
+    let plain = simulate(&p).unwrap();
+    let at = [[0.1, 0.0, 0.02], [0.1, 0.0, -0.1397 - 0.02]];
+    // with_air의 여유(0.04 m) 안의 점이다.
+    let o = simulate_with_mics(&p, &at).unwrap();
+    assert_eq!(plain.pressure, o.pressure);
+    assert_eq!(plain.wire_force, o.wire_force);
+    assert_eq!(o.mics.len(), 2);
+    assert!(o.mics.iter().all(|m| m.len() == o.pressure.len()));
+    let peak = |m: &[f64]| m.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+    // 타격 쪽 윗마이크가 아랫마이크보다 먼저, 더 크게 들린다.
+    assert!(peak(&o.mics[0]) > peak(&o.mics[1]));
+    let first = |m: &[f64]| m.iter().position(|v| v.abs() > 0.02 * peak(m)).unwrap();
+    assert!(first(&o.mics[0]) < first(&o.mics[1]));
+    assert!(simulate_with_mics(&Params::default(), &at).is_err());
+    assert!(simulate_with_mics(&p, &[[0.0, 0.0, 0.0]]).is_err());
+    // 두 막 사이(통 안)의 점도 거부한다.
+    assert!(simulate_with_mics(&p, &[[0.0, 0.0, -0.07]]).is_err());
+}
+
+/// S1: OFF에서 윗막 근처의 마이크와 같은 점의 Rayleigh 관측점이 100–500 Hz에서 3 dB 안이다.
+#[test]
+#[ignore = "6단계의 S1(0.1 s, CFL 공기), --release로 실행"]
+fn mic_agrees_with_rayleigh_near_the_batter() {
+    use ignd_core::snare::{simulate_with, simulate_with_mics};
+    let mut p = with_air(false, true);
+    p.seconds = 0.1;
+    if let Some(a) = &mut p.air_volume {
+        a.margin_m = 0.12;
+    }
+    let at = [[0.07, 0.0, 0.04]];
+    let mic = &simulate_with_mics(&p, &at).unwrap().mics[0];
+    let ray = &simulate_with(&p, &at).unwrap().probes[0];
+    let energy = |x: &[f64]| {
+        let mut sum = 0.0;
+        for hz in (100..=500).step_by(10) {
+            let w = 2.0 * std::f64::consts::PI * f64::from(hz) / 96_000.0;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, v) in x.iter().enumerate() {
+                re += v * (w * i as f64).cos();
+                im += v * (w * i as f64).sin();
+            }
+            sum += re * re + im * im;
+        }
+        sum
+    };
+    let db = 10.0 * (energy(mic) / energy(ray)).log10();
+    println!("mic / rayleigh {db:.2} dB");
+    assert!(db.abs() < 3.0, "{db}");
+}

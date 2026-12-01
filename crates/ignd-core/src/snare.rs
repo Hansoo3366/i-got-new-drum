@@ -198,6 +198,8 @@ pub struct Output {
     pub resonant_pressure: Vec<f64>,
     /// `simulate_with`에 준 관측점별 음압(윗막 + 아랫막)
     pub probes: Vec<Vec<f64>>,
+    /// `simulate_with_mics`에 준 점별 3차원 공기장의 압력 [Pa]
+    pub mics: Vec<Vec<f64>>,
     /// 윗막의 부피 변위 ∫u dS (진동수 진단용)
     pub batter_volume: Vec<f64>,
     pub resonant_volume: Vec<f64>,
@@ -652,7 +654,12 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
 
 /// 관측점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m]. 아랫막까지의 거리에는 깊이를 더한다.
 pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
-    run(p, probes, None)
+    run(p, probes, None, &[])
+}
+
+/// 3차원 바깥 공기(`air_volume`)의 압력을 점마다 기록한다(실험용). 점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m].
+pub fn simulate_with_mics(p: &Params, mics: &[[f64; 3]]) -> Result<Output, String> {
+    run(p, &[], None, mics)
 }
 
 /// 스틱 접촉 대신 정해진 힘 F(t) [N]을 윗막의 팁 원판에 가한다(실험용). 에너지 기록은 지원하지 않는다.
@@ -660,10 +667,15 @@ pub fn simulate_forced(p: &Params, force: &[f64]) -> Result<Output, String> {
     if p.record_energy {
         return Err("정해진 힘에서는 에너지를 기록하지 않습니다".into());
     }
-    run(p, &[], Some(force))
+    run(p, &[], Some(force), &[])
 }
 
-fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output, String> {
+fn run(
+    p: &Params,
+    probes: &[[f64; 3]],
+    forced: Option<&[f64]>,
+    mics: &[[f64; 3]],
+) -> Result<Output, String> {
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
     let room = if p.air_volume.is_some() {
@@ -1011,6 +1023,14 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         }
         _ => None,
     };
+    let mic_cells = match &volume_air {
+        Some(a) => mics
+            .iter()
+            .map(|at| a.mic(*at, p.depth_m))
+            .collect::<Result<Vec<_>, _>>()?,
+        None if mics.is_empty() => Vec::new(),
+        None => return Err("마이크는 3차원 공기에서만 쓸 수 있습니다".into()),
+    };
     if volume_air.is_none() && p.air_viscosity_m != 0.0 {
         return Err("공기 점성은 3차원 공기에서만 쓸 수 있습니다".into());
     }
@@ -1021,6 +1041,7 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
         batter_pressure: vec![0.0; steps],
         resonant_pressure: vec![0.0; steps],
         probes: vec![vec![0.0; steps]; probes.len()],
+        mics: vec![Vec::with_capacity(steps); mics.len()],
         batter_nodes: batter.nodes(),
         resonant_nodes: resonant.nodes(),
         contact_points: wn * strands,
@@ -1170,6 +1191,9 @@ fn run(p: &Params, probes: &[[f64; 3]], forced: Option<&[f64]>) -> Result<Output
 
         if let Some(a) = &mut volume_air {
             a.advance((&batter.u, &batter.un), (&resonant.u, &resonant.un));
+            for (m, o) in mic_cells.iter().zip(&mut out.mics) {
+                o.push(a.pressure_at(m));
+            }
         }
         out.wire_force.push(wire_total);
         if p.record_wires {
