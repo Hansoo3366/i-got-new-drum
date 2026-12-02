@@ -192,3 +192,45 @@ fn snare_spec_rejects_unknown_fields_and_bad_values() {
         assert!(!out.exists(), "{name}");
     }
 }
+
+/// 연구용 프리셋은 manifest에 게이트 미통과와 Dry가 아님을 적고, 화면에도 알린다. 풀스케일이 다르다.
+#[test]
+fn research_preset_says_it_is_not_a_gate_pass() {
+    let text = std::fs::read_to_string("../../examples/snare_research_close_mic.json")
+        .unwrap()
+        .replace("\"duration_s\": 0.42", "\"duration_s\": 0.06");
+    assert!(text.contains("\"duration_s\": 0.06"));
+    let spec = temp("preset.json");
+    std::fs::write(&spec, text).unwrap();
+    let out = temp("preset.wav");
+    let r = ignd(&[
+        "render",
+        spec.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("게이트 미통과, 연구용"));
+    let m: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(out.with_extension("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m["preset"]["name"], "research_close_mic");
+    assert_eq!(m["preset"]["status"], "게이트 미통과, 연구용");
+    assert!(m["output"]["signal"].as_str().unwrap().contains("Dry 아님"));
+    assert_eq!(m["output"]["full_scale_pa"], 1000.0);
+    let peak = m["stats"]["peak_pressure_pa"].as_f64().unwrap();
+    let wav: Vec<i32> = hound::WavReader::open(&out)
+        .unwrap()
+        .samples::<i32>()
+        .map(|s| s.unwrap())
+        .collect();
+    assert_eq!(wav.len(), 2880);
+    let top = wav.iter().map(|v| v.abs()).max().unwrap();
+    assert!((f64::from(top) - peak / 1000.0 * 8_388_607.0).abs() <= 1.0);
+    // 프리셋이 없는 명세의 manifest에는 preset 키가 없다.
+    let plain = temp("preset_plain.wav");
+    render_ok(EXAMPLE, &plain);
+    let m = std::fs::read_to_string(plain.with_extension("manifest.json")).unwrap();
+    assert!(!m.contains("preset"));
+}

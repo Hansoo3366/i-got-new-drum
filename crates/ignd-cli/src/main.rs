@@ -3,8 +3,8 @@
 
 use ignd_core::analysis::diagnose;
 use ignd_core::render::{approximations, render, SolverConfig, FULL_SCALE_PA};
-use ignd_core::snare_render::render_snare;
-use ignd_core::snare_spec::{self, SnareSpec};
+use ignd_core::snare_render::{render_snare, SnareRendered};
+use ignd_core::snare_spec::{self, Preset, SnareSpec};
 use ignd_core::spec::{Spec, SAMPLE_RATE_HZ};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,10 @@ fn instrument_type(text: &str) -> Result<String, String> {
 fn render_snare_spec(text: &str, out: &Path, unhinged: bool) -> Result<(), String> {
     let spec = SnareSpec::from_json(text, unhinged)?;
     let r = render_snare(&spec)?;
-    write_wav(&r.pressure_pa, r.stats.peak_pressure_pa, out)?;
+    if let Some(preset) = spec.render.preset {
+        return write_preset(&spec, preset, &r, out);
+    }
+    write_wav(&r.pressure_pa, r.stats.peak_pressure_pa, FULL_SCALE_PA, out)?;
     let manifest = json!({
         "engine": { "name": "ignd", "version": env!("CARGO_PKG_VERSION"), "gate": "G1" },
         "environment": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
@@ -86,11 +89,56 @@ fn render_snare_spec(text: &str, out: &Path, unhinged: bool) -> Result<(), Strin
     Ok(())
 }
 
-fn write_wav(pressure: &[f64], peak: f64, out: &Path) -> Result<(), String> {
+/// 연구용 프리셋: 게이트를 통과하지 않은 구성임을 manifest와 화면에 적는다.
+fn write_preset(
+    spec: &SnareSpec,
+    preset: Preset,
+    r: &SnareRendered,
+    out: &Path,
+) -> Result<(), String> {
+    write_wav(
+        &r.pressure_pa,
+        r.stats.peak_pressure_pa,
+        Preset::FULL_SCALE_PA,
+        out,
+    )?;
+    let i = &spec.instrument;
+    let manifest = json!({
+        "engine": { "name": "ignd", "version": env!("CARGO_PKG_VERSION"), "gate": "G1" },
+        "environment": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
+        "preset": {
+            "name": preset.name(),
+            "status": Preset::STATUS,
+            "microphones_m": preset.mics(0.5 * i.diameter_m, i.depth_m),
+        },
+        "spec": spec,
+        "initial_state": "정지",
+        "seed": null,
+        "output": {
+            "signal": Preset::SIGNAL,
+            "sample_rate_hz": SAMPLE_RATE_HZ,
+            "bits_per_sample": 24,
+            "full_scale_pa": Preset::FULL_SCALE_PA,
+        },
+        "stats": r.stats,
+        "approximations": snare_spec::preset_approximations(spec),
+        "not_implemented": snare_spec::preset_not_implemented(),
+    });
+    write_manifest(&manifest, out)?;
+    eprintln!(
+        "프리셋 {}: {}. 신호는 {}",
+        preset.name(),
+        Preset::STATUS,
+        Preset::SIGNAL
+    );
+    Ok(())
+}
+
+fn write_wav(pressure: &[f64], peak: f64, full_scale: f64, out: &Path) -> Result<(), String> {
     // 클리핑된 파일을 조용히 남기지 않는다.
-    if peak > FULL_SCALE_PA {
+    if peak > full_scale {
         return Err(format!(
-            "음압 피크 {peak} Pa가 풀스케일 {FULL_SCALE_PA} Pa를 넘어 WAV로 쓸 수 없습니다"
+            "음압 피크 {peak} Pa가 풀스케일 {full_scale} Pa를 넘어 WAV로 쓸 수 없습니다"
         ));
     }
     let wav_spec = hound::WavSpec {
@@ -104,7 +152,7 @@ fn write_wav(pressure: &[f64], peak: f64, out: &Path) -> Result<(), String> {
     let mut writer =
         hound::WavWriter::new(std::io::Cursor::new(&mut bytes), wav_spec).map_err(wav_err)?;
     for p in pressure {
-        let sample = (p / FULL_SCALE_PA * PCM24_MAX).round() as i32;
+        let sample = (p / full_scale * PCM24_MAX).round() as i32;
         writer.write_sample(sample).map_err(wav_err)?;
     }
     writer.finalize().map_err(wav_err)?;
@@ -122,7 +170,12 @@ fn render_single(text: &str, out: &Path) -> Result<(), String> {
     let spec = Spec::from_json(text)?;
     let cfg = SolverConfig::default();
     let rendered = render(&spec, &cfg)?;
-    write_wav(&rendered.pressure_pa, rendered.stats.peak_pressure_pa, out)?;
+    write_wav(
+        &rendered.pressure_pa,
+        rendered.stats.peak_pressure_pa,
+        FULL_SCALE_PA,
+        out,
+    )?;
     let manifest = json!({
         "engine": { "name": "ignd", "version": env!("CARGO_PKG_VERSION"), "gate": "G0" },
         "environment": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },

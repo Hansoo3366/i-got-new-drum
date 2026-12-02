@@ -1,5 +1,6 @@
 //! 스네어 작업 명세(G1, schema "0.2-g1"). 모르는 필드는 거부한다. 러그 하중 대신 장력을 N/m로 직접 받는다
 //! (러그 하중을 장력으로 바꾸는 보정값이 아직 없다, 1.1절).
+use crate::air::AirVolume;
 use crate::performance::{Performance, Strike, Switch};
 use crate::radiation::DRY_DISTANCE_M;
 use crate::snare::{Head, Params, Wire};
@@ -91,6 +92,41 @@ pub struct RenderSettings {
     pub sample_rate_hz: u32,
     pub duration_s: f64,
     pub quality: Quality,
+    /// 연구용 프리셋(게이트 미통과). 없으면 기본 경로이고 manifest에도 적히지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Preset>,
+}
+
+/// 이름 붙은 연구용 구성(experiments/log.md "정리 4"). 모델과 듣는 자리만 정하고 악기의 물성은 바꾸지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    /// 막 손실 문헌의 시뮬레이션 값, 안팎 3차원 공기(성긴 8층)와 점성, 가상 근접 마이크의 믹스. 한 타만.
+    ResearchCloseMic,
+}
+
+impl Preset {
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::ResearchCloseMic => "research_close_mic",
+        }
+    }
+
+    /// 윗마이크, 아랫마이크의 자리 (x, y, 윗막 위 높이) [m]
+    pub fn mics(self, radius_m: f64, depth_m: f64) -> [[f64; 3]; 2] {
+        match self {
+            Preset::ResearchCloseMic => [
+                [0.7 * radius_m, 0.0, 0.05],
+                [0.7 * radius_m, 0.0, -depth_m - 0.05],
+            ],
+        }
+    }
+
+    /// 0 dBFS의 음압 [Pa]. 근접 마이크는 Dry보다 커서 따로 둔다.
+    pub const FULL_SCALE_PA: f64 = 1000.0;
+    pub const STATUS: &'static str = "게이트 미통과, 연구용";
+    pub const SIGNAL: &'static str =
+        "가상 근접 마이크 믹스(윗마이크 - 아랫마이크, 공기장의 압력), Dry 아님";
 }
 
 fn check(name: &str, v: f64, lo: f64, hi: f64) -> Result<(), String> {
@@ -208,6 +244,9 @@ impl SnareSpec {
         if strikes == 0 {
             return Err("타격 이벤트가 하나도 없습니다".into());
         }
+        if self.render.preset.is_some() {
+            self.check_preset()?;
+        }
         let nodes = self.node_estimate();
         if nodes > MAX_NODES as f64 {
             return Err(format!(
@@ -221,6 +260,61 @@ impl SnareSpec {
             ));
         }
         Ok(())
+    }
+
+    /// 연구용 프리셋이 받는 범위: 한 타 솔버라 연타·전환·예압을 받지 않는다.
+    fn check_preset(&self) -> Result<(), String> {
+        let strike = match self.performance.as_slice() {
+            [Event::Strike {
+                position_normalized,
+                ..
+            }] => position_normalized,
+            _ => return Err(
+                "연구용 프리셋은 타격 하나만 받습니다(연타와 스트레이너 전환은 아직 지원하지 않음)"
+                    .into(),
+            ),
+        };
+        if strike[0] != 0.0 || strike[1] < 0.0 {
+            return Err("연구용 프리셋의 타격점은 [0, r/R](r ≥ 0)이어야 합니다".into());
+        }
+        if self.render.quality != Quality::Production {
+            return Err("연구용 프리셋은 production 품질에서만 씁니다".into());
+        }
+        if self.instrument.strainer.preload_m != 0.0 || !self.instrument.strainer.engaged {
+            return Err("연구용 프리셋은 예압 0, 스트레이너 ON에서만 씁니다".into());
+        }
+        Ok(())
+    }
+
+    /// 프리셋의 한 타 솔버 설정과 타격 시각. 프리셋이 없으면 None.
+    pub fn preset_params(&self) -> Option<(Params, f64)> {
+        self.render.preset?;
+        let Some(Event::Strike {
+            time_s,
+            position_normalized: [_, y],
+            speed_m_s,
+        }) = self.performance.first()
+        else {
+            return None;
+        };
+        let p = Params {
+            speed_m_s: *speed_m_s,
+            strike_rho: *y,
+            seconds: self.render.duration_s - time_s,
+            head_loss: Some((20.0, 5.0e-4)),
+            air_viscosity_m: 2.0e-6,
+            air_volume: Some(AirVolume {
+                inside: true,
+                outside: true,
+                margin_m: 0.12,
+                absorbing: true,
+                layers: Some(8),
+                graded: false,
+                wall_mass: true,
+            }),
+            ..self.params()
+        };
+        Some((p, *time_s))
     }
 
     /// 두 막의 노드 수 추정: 원 넓이 ÷ 격자 넓이(CFL 한계 격자)
@@ -284,6 +378,26 @@ impl SnareSpec {
     }
 }
 
+/// 연구용 프리셋의 근사 목록(기본 경로의 방사·공기·감쇠 항목을 바꿔 적는다)
+pub fn preset_approximations(spec: &SnareSpec) -> Vec<String> {
+    let mut out = vec![
+        format!("상태: {}. 기획서의 수치 기준을 통과하지 않은 구성이며 기본값이 아님", Preset::STATUS),
+        format!("신호: {}. 무지향 압력 두 점이고 실제 마이크의 지향성·근접효과·주파수 응답·스탠드·방이 없음", Preset::SIGNAL),
+        "마이크: 자리(0.7R, 막에서 0.05 m)는 흔한 위치를 하나 정한 것이며 참조 녹음의 위치를 모름".into(),
+        "공기: 안팎 3차원 음향 FDTD를 성긴 8층으로 풂(칸 = 깊이/8, 높은 진동수에서 분산이 있고 어림으로 2–3 kHz 위는 정확하지 않음). 막에는 칸마다 하나로 묶음".into(),
+        "공기: 쉘은 두께 0의 강체(계단 근사), 통기구 없음, 바깥 경계는 구면파 임피던스, 점성 손실은 문헌의 시뮬레이션 값".into(),
+        "막 손실: 문헌의 시뮬레이션 값(저자들이 마일러로 가정한 값, 측정값이 아님). 막의 다른 손실과 쉘·림의 소리 없음".into(),
+    ];
+    out.extend(approximations(spec).into_iter().filter(|a| {
+        !(a.starts_with("방사:")
+            || a.starts_with("공기:")
+            || a.starts_with("감쇠:")
+            || a.starts_with("음색:")
+            || a.contains("스트레이너 OFF"))
+    }));
+    out
+}
+
 /// manifest에 그대로 남기는 근사와 미구현 목록
 pub fn approximations(spec: &SnareSpec) -> Vec<String> {
     vec![
@@ -306,6 +420,14 @@ pub fn approximations(spec: &SnareSpec) -> Vec<String> {
         },
         "음색: 실제 녹음과 비교해 처음 5 ms의 고역이 부족함(원인 미확인, experiments/log.md)".into(),
     ]
+}
+
+/// 프리셋이 쓰는 3차원 공기를 뺀 미구현 목록
+pub fn preset_not_implemented() -> Vec<&'static str> {
+    NOT_IMPLEMENTED
+        .into_iter()
+        .filter(|n| *n != "3차원 공동 음향")
+        .collect()
 }
 
 pub const NOT_IMPLEMENTED: [&str; 7] = [
