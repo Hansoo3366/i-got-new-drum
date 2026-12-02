@@ -263,3 +263,150 @@ fn click_guard_catches_an_artificial_step() {
     z[at] = f64::NAN;
     assert!(!click_guard(&z, p.fs, 0.0, 0.25, LEVER_TIME_S).passed);
 }
+
+/// 정리 5: 연구용 프리셋의 설정(막 손실, 성긴 3차원 공기, 점성, 마이크)에서 타격 하나는 한 타 솔버와 비트 단위로 같다.
+fn research(seconds: f64) -> Params {
+    let base = Params::default();
+    let head = |h: ignd_core::snare::Head| ignd_core::snare::Head {
+        tension_n_per_m: 4108.2,
+        ..h
+    };
+    Params {
+        fs: 96_000.0,
+        seconds,
+        batter: head(base.batter),
+        resonant: head(base.resonant),
+        head_loss: Some((20.0, 5.0e-4)),
+        air_viscosity_m: 2.0e-6,
+        air_volume: Some(ignd_core::air::AirVolume {
+            inside: true,
+            outside: true,
+            margin_m: 0.12,
+            absorbing: true,
+            layers: Some(8),
+            graded: false,
+            wall_mass: true,
+        }),
+        ..base
+    }
+}
+
+const MICS: [[f64; 3]; 2] = [[0.12446, 0.0, 0.05], [0.12446, 0.0, -0.1897]];
+
+#[test]
+fn research_single_strike_is_bit_identical_to_the_one_hit_solver() {
+    use ignd_core::performance::perform_with_mics;
+    use ignd_core::snare::simulate_with_mics;
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for speed_m_s in [1.0, 10.0] {
+        let p = Params {
+            speed_m_s,
+            ..research(0.02)
+        };
+        let a = simulate_with_mics(&p, &MICS).unwrap();
+        let b = perform_with_mics(
+            &p,
+            &score(vec![hit(0.0, [0.0, 0.3], speed_m_s)], vec![]),
+            &MICS,
+        )
+        .unwrap();
+        assert!(!b.diverged);
+        assert!(bits(&a.pressure) == bits(&b.pressure), "{speed_m_s} dry");
+        assert!(bits(&a.mics[0]) == bits(&b.mics[0]), "{speed_m_s} mic 0");
+        assert!(bits(&a.mics[1]) == bits(&b.mics[1]), "{speed_m_s} mic 1");
+        assert!(
+            bits(&a.wire_force) == bits(&b.wire_force),
+            "{speed_m_s} wires"
+        );
+        assert!(a.mics[0].iter().any(|v| *v != 0.0));
+    }
+}
+
+/// 정리 5: 연타·겹친 팁·전환·레버 일이 있어도 공기와 점성을 더한 에너지 수지가 맞는다(F4와 같은 선).
+#[test]
+fn research_energy_balance_with_hits_and_switches() {
+    let (_, s) = f4_scenario();
+    for damping in [false, true] {
+        let mut p = Params {
+            seconds: 0.08,
+            damping,
+            record_energy: true,
+            ..research(0.08)
+        };
+        if !damping {
+            p.air_viscosity_m = 0.0;
+            if let Some(a) = &mut p.air_volume {
+                a.absorbing = false;
+            }
+        }
+        let o = ignd_core::performance::perform(&p, &s).unwrap();
+        assert!(!o.diverged);
+        assert!(o.lever_work_j.abs() > 0.0);
+        if damping {
+            assert!(o.max_step_increase < 1e-11, "{}", o.max_step_increase);
+        } else {
+            assert!(o.energy_drift < 1e-9, "{}", o.energy_drift);
+        }
+    }
+}
+
+/// 연주 엔진이 받지 않는 것: 3차원 공기와 예압·간격 편차, 그리고 다른 실험 옵션
+#[test]
+fn performance_still_rejects_the_other_options() {
+    let s = score(vec![hit(0.0, [0.0, 0.3], 5.0)], vec![]);
+    let r = research(0.005);
+    assert!(ignd_core::performance::perform(&r, &s).is_ok());
+    for bad in [
+        Params {
+            wire_preload_m: 1.0e-4,
+            ..r
+        },
+        Params {
+            wire_gap_spread_m: 1.0e-5,
+            ..r
+        },
+        Params {
+            wire_sag_m: 1.0e-5,
+            ..r
+        },
+        Params {
+            wire_ends_on_head: true,
+            ..r
+        },
+        Params {
+            tension_modulation: 1.0e5,
+            ..r
+        },
+        Params {
+            stick_bending: true,
+            ..r
+        },
+        Params {
+            record_wires: true,
+            ..r
+        },
+    ] {
+        assert!(ignd_core::performance::perform(&bad, &s).is_err());
+    }
+    // 공기 없이 마이크를 달 수 없다.
+    let plain = Params {
+        seconds: 0.005,
+        ..Params::default()
+    };
+    assert!(ignd_core::performance::perform_with_mics(&plain, &s, &MICS).is_err());
+}
+
+/// 막 손실이 클 때(격자 한계 근처의 σ1)도 막마다 다른 B1로 에너지 수지가 맞는다.
+#[test]
+fn research_energy_balance_with_strong_head_loss() {
+    let (_, s) = f4_scenario();
+    let p = Params {
+        seconds: 0.03,
+        record_energy: true,
+        head_loss: Some((20.0, 8.0e-3)),
+        ..research(0.03)
+    };
+    let o = ignd_core::performance::perform(&p, &s).unwrap();
+    assert!(!o.diverged);
+    assert!(o.max_step_increase < 1e-11, "{}", o.max_step_increase);
+}

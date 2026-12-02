@@ -1,8 +1,8 @@
 //! 스네어 명세 → Dry 음압(48 kHz).
 use crate::guard::click_guard;
+use crate::performance::perform_with_mics;
 use crate::performance::{perform, LEVER_TIME_S};
 use crate::resample::decimate_by_two;
-use crate::snare::simulate_with_mics;
 use crate::snare_spec::{Quality, SnareSpec};
 use serde::Serialize;
 
@@ -34,18 +34,20 @@ pub struct SnareRendered {
     pub stats: SnareStats,
 }
 
-/// 연구용 프리셋의 96 kHz 믹스(윗마이크 − 아랫마이크)와 통계. 타격 시각만큼 앞을 0으로 채운다.
+/// 연구용 프리셋의 96 kHz 믹스(윗마이크 − 아랫마이크)와 통계. 연타와 전환은 연주 엔진이 푼다.
 pub fn preset_mix(spec: &SnareSpec) -> Result<(Vec<f64>, SnareStats), String> {
-    let (Some(preset), Some((p, time_s))) = (spec.render.preset, spec.preset_params()) else {
+    let (Some(preset), Some(p)) = (spec.render.preset, spec.preset_params()) else {
         return Err("프리셋이 없는 명세입니다".into());
     };
-    let o = simulate_with_mics(&p, &preset.mics(p.radius_m, p.depth_m))?;
+    let o = perform_with_mics(&p, &spec.score(), &preset.mics(p.radius_m, p.depth_m))?;
     if o.diverged || o.mics.iter().flatten().any(|v| !v.is_finite()) {
         return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
     }
-    let mut mix = vec![0.0; (time_s * p.fs).round() as usize];
-    mix.extend(o.mics[0].iter().zip(&o.mics[1]).map(|(a, b)| a - b));
-    mix.resize((spec.render.duration_s * p.fs).round() as usize, 0.0);
+    let mix = o.mics[0]
+        .iter()
+        .zip(&o.mics[1])
+        .map(|(a, b)| a - b)
+        .collect();
     let stats = SnareStats {
         peak_pressure_pa: 0.0,
         batter_nodes: o.batter_nodes,
@@ -53,33 +55,38 @@ pub fn preset_mix(spec: &SnareSpec) -> Result<(Vec<f64>, SnareStats), String> {
         wire_contact_points: o.contact_points,
         wire_contacts: o.wire_contacts,
         peak_wire_force_n: o.peak_wire_force,
-        lever_work_j: 0.0,
+        lever_work_j: o.lever_work_j,
         switch_guard: Vec::new(),
     };
     Ok((mix, stats))
 }
 
-fn render_preset(spec: &SnareSpec) -> Result<SnareRendered, String> {
-    let (mix, mut stats) = preset_mix(spec)?;
-    let pressure_pa = decimate_by_two(&mix);
-    stats.peak_pressure_pa = pressure_pa.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    Ok(SnareRendered { pressure_pa, stats })
-}
-
 pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
-    if spec.render.preset.is_some() {
-        return render_preset(spec);
-    }
-    let o = perform(&spec.params(), &spec.score())?;
-    if o.diverged || o.pressure.iter().any(|v| !v.is_finite()) {
-        return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
-    }
-    let pressure = match spec.render.quality {
-        Quality::Draft => o.pressure,
-        Quality::Production => decimate_by_two(&o.pressure),
+    let (pressure, mut stats) = if spec.render.preset.is_some() {
+        let (mix, stats) = preset_mix(spec)?;
+        (decimate_by_two(&mix), stats)
+    } else {
+        let o = perform(&spec.params(), &spec.score())?;
+        if o.diverged || o.pressure.iter().any(|v| !v.is_finite()) {
+            return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
+        }
+        let pressure = match spec.render.quality {
+            Quality::Draft => o.pressure,
+            Quality::Production => decimate_by_two(&o.pressure),
+        };
+        let stats = SnareStats {
+            peak_pressure_pa: 0.0,
+            batter_nodes: o.batter_nodes,
+            resonant_nodes: o.resonant_nodes,
+            wire_contact_points: o.contact_points,
+            wire_contacts: o.wire_contacts,
+            peak_wire_force_n: o.peak_wire_force,
+            lever_work_j: o.lever_work_j,
+            switch_guard: Vec::new(),
+        };
+        (pressure, stats)
     };
     let score = spec.score();
-    let mut switch_guard = Vec::new();
     for s in &score.switches {
         let strike = score
             .strikes
@@ -89,7 +96,7 @@ pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
             .reduce(f64::max);
         if let Some(strike) = strike {
             let v = click_guard(&pressure, 48_000.0, strike, s.time_s, LEVER_TIME_S);
-            switch_guard.push(SwitchGuard {
+            stats.switch_guard.push(SwitchGuard {
                 time_s: s.time_s,
                 passed: v.passed,
                 jump_ratio: v.jump_ratio,
@@ -97,18 +104,9 @@ pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
             });
         }
     }
-    let peak = pressure.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    stats.peak_pressure_pa = pressure.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     Ok(SnareRendered {
-        stats: SnareStats {
-            peak_pressure_pa: peak,
-            batter_nodes: o.batter_nodes,
-            resonant_nodes: o.resonant_nodes,
-            wire_contact_points: o.contact_points,
-            wire_contacts: o.wire_contacts,
-            peak_wire_force_n: o.peak_wire_force,
-            lever_work_j: o.lever_work_j,
-            switch_guard,
-        },
+        stats,
         pressure_pa: pressure,
     })
 }
@@ -147,7 +145,7 @@ mod tests {
         SnareSpec::from_json(&v.to_string(), false)
     }
 
-    /// 프리셋의 신호는 한 타 솔버의 (윗마이크 − 아랫마이크)이고 타격 시각만큼 정확히 늦다.
+    /// 프리셋의 신호는 (윗마이크 − 아랫마이크)이고, 타격 하나면 한 타 솔버와 같으며, 타격 시각만큼 정확히 늦다.
     #[test]
     fn preset_is_the_single_hit_mix_delayed_to_the_strike() {
         let now = preset(|_| {}).unwrap();
@@ -155,11 +153,13 @@ mod tests {
             v["performance"][0]["time_s"] = 0.01.into();
         })
         .unwrap();
-        let (p, t) = now.preset_params().unwrap();
-        assert_eq!(t, 0.0);
-        assert_eq!(p.head_loss, Some((20.0, 5.0e-4)));
+        let p = crate::snare::Params {
+            speed_m_s: 5.0,
+            strike_rho: 0.3,
+            ..now.preset_params().unwrap()
+        };
         let mics = now.render.preset.unwrap().mics(p.radius_m, p.depth_m);
-        let o = simulate_with_mics(&p, &mics).unwrap();
+        let o = crate::snare::simulate_with_mics(&p, &mics).unwrap();
         let want: Vec<f64> = o.mics[0]
             .iter()
             .zip(&o.mics[1])
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn preset_keeps_the_instrument() {
         let s = preset(|v| v["instrument"]["batter"]["tension_n_per_m"] = 2500.0.into()).unwrap();
-        let (p, _) = s.preset_params().unwrap();
+        let p = s.preset_params().unwrap();
         assert_eq!(p.batter.tension_n_per_m, 2500.0);
         assert_eq!(p.resonant.tension_n_per_m, 4108.2);
         assert_eq!(
@@ -196,9 +196,9 @@ mod tests {
     /// 프리셋의 값은 등록한 것(experiments/log.md "정리 4")과 같다.
     #[test]
     fn preset_values_are_the_registered_ones() {
-        let s = preset(|v| v["performance"][0]["speed_m_s"] = 7.0.into()).unwrap();
-        let (p, _) = s.preset_params().unwrap();
-        assert_eq!((p.speed_m_s, p.strike_rho, p.fs), (7.0, 0.3, 96_000.0));
+        let s = preset(|_| {}).unwrap();
+        let p = s.preset_params().unwrap();
+        assert_eq!((p.fs, p.seconds), (96_000.0, 0.06));
         assert_eq!(p.head_loss, Some((20.0, 5.0e-4)));
         assert_eq!(p.air_viscosity_m, 2.0e-6);
         assert_eq!(
@@ -221,41 +221,40 @@ mod tests {
         assert_eq!(crate::snare_spec::Preset::FULL_SCALE_PA, 1000.0);
     }
 
+    /// 연주 엔진으로 풀므로 연타, 전환, 어느 타격점이든 받는다. draft, 예압, 모르는 이름은 거부한다.
     #[test]
-    fn preset_rejects_what_the_single_hit_solver_cannot_do() {
-        assert!(preset(|_| {}).is_ok());
-        let strike = || {
-            serde_json::json!({ "time_s": 0.02, "type": "strike",
-                "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 })
+    fn preset_takes_rolls_and_switches_but_not_preload() {
+        let strike = |t: f64, x: f64| {
+            serde_json::json!({ "time_s": t, "type": "strike",
+                "position_normalized": [x, 0.3], "speed_m_s": 5.0 })
         };
+        let switch =
+            serde_json::json!({ "time_s": 0.03, "type": "set_strainer", "engaged": false });
+        let roll = preset(|v| {
+            let e = v["performance"].as_array_mut().unwrap();
+            e.push(strike(0.02, 0.2));
+            e.push(switch.clone());
+        })
+        .unwrap();
+        let r = render_snare(&roll).unwrap();
+        assert_eq!(r.stats.switch_guard.len(), 1);
+        assert!(r.stats.lever_work_j != 0.0);
+        let off = preset(|v| {
+            v["instrument"]["strainer"]["engaged"] = false.into();
+            v["performance"][0]["position_normalized"] = serde_json::json!([-0.2, -0.3]);
+        });
+        assert!(off.is_ok());
         type Edit = fn(&mut serde_json::Value);
-        let bad: [(&str, Edit); 6] = [
-            ("off axis", |v| {
-                v["performance"][0]["position_normalized"] = serde_json::json!([0.1, 0.3])
-            }),
-            ("negative", |v| {
-                v["performance"][0]["position_normalized"] = serde_json::json!([0.0, -0.3])
-            }),
+        let bad: [(&str, Edit); 3] = [
             ("draft", |v| v["render"]["quality"] = "draft".into()),
             ("preload", |v| {
                 v["instrument"]["strainer"]["preload_m"] = 1.0e-4.into()
-            }),
-            ("off", |v| {
-                v["instrument"]["strainer"]["engaged"] = false.into()
             }),
             ("unknown", |v| v["render"]["preset"] = "loud".into()),
         ];
         for (name, f) in bad {
             assert!(preset(f).is_err(), "{name}");
         }
-        assert!(preset(|v| v["performance"].as_array_mut().unwrap().push(strike())).is_err());
-        let switch =
-            serde_json::json!({ "time_s": 0.02, "type": "set_strainer", "engaged": false });
-        assert!(preset(|v| v["performance"]
-            .as_array_mut()
-            .unwrap()
-            .push(switch.clone()))
-        .is_err());
     }
 
     /// 프리셋이 없으면 명세에 흔적이 없다(기본 manifest가 그대로다). 있으면 이름이 남는다.

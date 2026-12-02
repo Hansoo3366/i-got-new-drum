@@ -262,45 +262,21 @@ impl SnareSpec {
         Ok(())
     }
 
-    /// 연구용 프리셋이 받는 범위: 한 타 솔버라 연타·전환·예압을 받지 않는다.
+    /// 연구용 프리셋이 받는 범위: 연주 엔진의 3차원 공기는 예압을 받지 않는다(정적 이완에 공기가 없음).
     fn check_preset(&self) -> Result<(), String> {
-        let strike = match self.performance.as_slice() {
-            [Event::Strike {
-                position_normalized,
-                ..
-            }] => position_normalized,
-            _ => return Err(
-                "연구용 프리셋은 타격 하나만 받습니다(연타와 스트레이너 전환은 아직 지원하지 않음)"
-                    .into(),
-            ),
-        };
-        if strike[0] != 0.0 || strike[1] < 0.0 {
-            return Err("연구용 프리셋의 타격점은 [0, r/R](r ≥ 0)이어야 합니다".into());
-        }
         if self.render.quality != Quality::Production {
             return Err("연구용 프리셋은 production 품질에서만 씁니다".into());
         }
-        if self.instrument.strainer.preload_m != 0.0 || !self.instrument.strainer.engaged {
-            return Err("연구용 프리셋은 예압 0, 스트레이너 ON에서만 씁니다".into());
+        if self.instrument.strainer.preload_m != 0.0 {
+            return Err("연구용 프리셋은 예압 0에서만 씁니다(정적 이완에 공기가 없음)".into());
         }
         Ok(())
     }
 
-    /// 프리셋의 한 타 솔버 설정과 타격 시각. 프리셋이 없으면 None.
-    pub fn preset_params(&self) -> Option<(Params, f64)> {
+    /// 프리셋의 연주 엔진 설정(연타·전환은 `score()`). 프리셋이 없으면 None.
+    pub fn preset_params(&self) -> Option<Params> {
         self.render.preset?;
-        let Some(Event::Strike {
-            time_s,
-            position_normalized: [_, y],
-            speed_m_s,
-        }) = self.performance.first()
-        else {
-            return None;
-        };
-        let p = Params {
-            speed_m_s: *speed_m_s,
-            strike_rho: *y,
-            seconds: self.render.duration_s - time_s,
+        Some(Params {
             head_loss: Some((20.0, 5.0e-4)),
             air_viscosity_m: 2.0e-6,
             air_volume: Some(AirVolume {
@@ -313,8 +289,7 @@ impl SnareSpec {
                 wall_mass: true,
             }),
             ..self.params()
-        };
-        Some((p, *time_s))
+        })
     }
 
     /// 두 막의 노드 수 추정: 원 넓이 ÷ 격자 넓이(CFL 한계 격자)
@@ -384,6 +359,7 @@ pub fn preset_approximations(spec: &SnareSpec) -> Vec<String> {
         format!("상태: {}. 기획서의 수치 기준을 통과하지 않은 구성이며 기본값이 아님", Preset::STATUS),
         format!("신호: {}. 무지향 압력 두 점이고 실제 마이크의 지향성·근접효과·주파수 응답·스탠드·방이 없음", Preset::SIGNAL),
         "마이크: 자리(0.7R, 막에서 0.05 m)는 흔한 위치를 하나 정한 것이며 참조 녹음의 위치를 모름".into(),
+        "연주: 연타와 스트레이너 전환은 연주 엔진이 풂. 렌더 시간은 3차원 공기 때문에 기본 경로보다 약 10배 이상 김".into(),
         "공기: 안팎 3차원 음향 FDTD를 성긴 8층으로 풂(칸 = 깊이/8, 높은 진동수에서 분산이 있고 어림으로 2–3 kHz 위는 정확하지 않음). 막에는 칸마다 하나로 묶음".into(),
         "공기: 쉘은 두께 0의 강체(계단 근사), 통기구 없음, 바깥 경계는 구면파 임피던스, 점성 손실은 문헌의 시뮬레이션 값".into(),
         "막 손실: 문헌의 시뮬레이션 값(저자들이 마일러로 가정한 값, 측정값이 아님). 막의 다른 손실과 쉘·림의 소리 없음".into(),

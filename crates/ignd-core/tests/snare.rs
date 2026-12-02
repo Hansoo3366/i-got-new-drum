@@ -488,20 +488,6 @@ fn outside_air_changes_the_response() {
 }
 
 #[test]
-fn performance_rejects_the_volume_air() {
-    use ignd_core::performance::{perform, Performance, Strike};
-    let score = Performance {
-        strikes: vec![Strike {
-            time_s: 0.0,
-            position: [0.0, 0.3],
-            speed_m_s: 5.0,
-        }],
-        ..Performance::default()
-    };
-    assert!(perform(&with_air(true, true), &score).is_err());
-}
-
-#[test]
 fn coarse_air_energy_is_conserved_short() {
     check_air_grid(false, true, Some(4), 0.004, &[5.0]);
 }
@@ -851,25 +837,6 @@ fn head_loss_is_checked() {
 }
 
 #[test]
-fn performance_rejects_the_head_loss() {
-    use ignd_core::performance::{perform, Performance, Strike};
-    let score = Performance {
-        strikes: vec![Strike {
-            time_s: 0.0,
-            position: [0.0, 0.3],
-            speed_m_s: 5.0,
-        }],
-        ..Performance::default()
-    };
-    let p = Params {
-        seconds: 0.01,
-        head_loss: Some((20.0, 5.0e-4)),
-        ..Params::default()
-    };
-    assert!(perform(&p, &score).is_err());
-}
-
-#[test]
 fn head_loss_rates_follow_the_literature_form() {
     use ignd_core::snare::{head_loss_rates, Head};
     let head = Head {
@@ -994,25 +961,6 @@ fn air_viscosity_is_checked_and_changes_the_sound() {
         ..Params::default()
     })
     .is_err());
-}
-
-#[test]
-fn performance_rejects_the_air_viscosity() {
-    use ignd_core::performance::{perform, Performance, Strike};
-    let score = Performance {
-        strikes: vec![Strike {
-            time_s: 0.0,
-            position: [0.0, 0.3],
-            speed_m_s: 5.0,
-        }],
-        ..Performance::default()
-    };
-    let p = Params {
-        seconds: 0.01,
-        air_viscosity_m: 2.0e-6,
-        ..Params::default()
-    };
-    assert!(perform(&p, &score).is_err());
 }
 
 /// 6단계: 마이크를 켜도 다른 출력은 비트까지 같고, 점마다 한 줄을 낸다. 공기가 없으면 거부한다.

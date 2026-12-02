@@ -3,9 +3,7 @@
 use crate::collision::Law;
 use crate::contact::TIP_CONTACT_RADIUS_M;
 use crate::math::{cos, PI};
-use crate::membrane::DAMPING_B1;
-use crate::radiation::DRY_DISTANCE_M;
-use crate::snare::{air_stiffness, Membrane, Output, Params};
+use crate::snare::{air_stiffness, setup_air, setup_heads, Heads, Membrane, Output, Params};
 
 /// OFF에서 와이어가 막에서 떨어지는 거리 [m]
 pub const LEVER_DROP_M: f64 = 0.01;
@@ -141,6 +139,15 @@ impl Lever {
 }
 
 pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
+    perform_with_mics(p, score, &[])
+}
+
+/// 연주 + 3차원 공기장의 마이크(`air_volume`이 있을 때). 마이크의 자리는 `simulate_with_mics`와 같다.
+pub fn perform_with_mics(
+    p: &Params,
+    score: &Performance,
+    mics: &[[f64; 3]],
+) -> Result<Output, String> {
     if p.stick_bending
         || p.tension_modulation != 0.0
         || p.tension_headroom != 1.0
@@ -148,25 +155,29 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         || p.record_wires
         || p.wire_sag_m != 0.0
         || p.wire_ends_on_head
-        || p.head_loss.is_some()
-        || p.air_viscosity_m != 0.0
         || p.gel.is_some()
-        || p.air_volume.is_some()
     {
         return Err(
-            "실험 옵션(스틱 굽힘, 장력 변조, 와이어 추가 물성·기록·처짐·끝 부착, 막 손실, 3차원 공기)은 연주에서 지원하지 않습니다"
+            "실험 옵션(스틱 굽힘, 장력 변조, 와이어 추가 물성·기록·처짐·끝 부착, 뮤트젤)은 연주에서 지원하지 않습니다"
                 .into(),
+        );
+    }
+    if p.air_volume.is_some() && (p.wire_preload_m != 0.0 || p.wire_gap_spread_m != 0.0) {
+        return Err(
+            "3차원 공기에서는 예압과 간격 편차를 받지 않습니다(정적 이완에 공기가 없음)".into(),
         );
     }
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
-    let mut batter = Membrane::new(&p.batter, p.radius_m, k, p.damping, 1.0);
-    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, 1.0);
-    batter.build_rings(DRY_DISTANCE_M, -1.0, k);
-    resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k);
-    let b1 = if p.damping { DAMPING_B1 } else { 0.0 };
-    let c2b = p.batter.tension_n_per_m / p.batter.area_density_kg_m2;
-    let c2r = p.resonant.tension_n_per_m / p.resonant.area_density_kg_m2;
+    let Heads {
+        mut batter,
+        mut resonant,
+        b1b,
+        b1r,
+        extra_mass,
+    } = setup_heads(p, k)?;
+    let c2b = p.batter.tension_n_per_m / (p.batter.area_density_kg_m2 + extra_mass);
+    let c2r = p.resonant.tension_n_per_m / (p.resonant.area_density_kg_m2 + extra_mass);
 
     let lever = Lever::new(p.strainer_on, &score.switches);
     let wires_exist = p.strainer_on || score.switches.iter().any(|s| s.engaged);
@@ -247,7 +258,7 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         static_dv = -resonant.volume;
         resonant.prime_rings();
         resonant.un.copy_from_slice(&resonant.u);
-        static_energy = resonant.kinetic_and_potential(c2r, b1, k);
+        static_energy = resonant.kinetic_and_potential(c2r, b1r, k);
         for t in 0..strands {
             for c in 0..=wn {
                 let i = t * stride + c;
@@ -289,7 +300,9 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         });
     }
     let scale = injected_total.max(1e-30);
-    let air = if p.air { air_stiffness(p) } else { 0.0 };
+    let uniform = p.air && !p.air_volume.is_some_and(|a| a.inside);
+    let air = if uniform { air_stiffness(p) } else { 0.0 };
+    let (mut volume_air, mic_cells) = setup_air(p, &batter, &resonant, k, 0.0, mics)?;
     let mut out = Output {
         pressure: vec![0.0; steps],
         batter_pressure: vec![0.0; steps],
@@ -297,6 +310,7 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         batter_nodes: batter.nodes(),
         resonant_nodes: resonant.nodes(),
         contact_points: wn * strands,
+        mics: vec![Vec::with_capacity(steps); mics.len()],
         ..Default::default()
     };
     let (mut drift, mut increase) = (0.0f64, 0.0f64);
@@ -325,6 +339,10 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
         if air != 0.0 {
             batter.push_uniform(-pressure * batter.h * batter.h);
             resonant.push_uniform(pressure * resonant.h * resonant.h);
+        }
+        if let Some(a) = &volume_air {
+            let (bg, rg) = (batter.gain, resonant.gain);
+            a.push((&mut batter.un, bg), (&mut resonant.un, rg));
         }
         // 와이어: 끝점은 레버를 따라 움직인다.
         let g_next = lever.at((step + 1) as f64 * k);
@@ -422,12 +440,21 @@ pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
                 }
             }
         }
+        if let Some(a) = &mut volume_air {
+            a.advance((&batter.u, &batter.un), (&resonant.u, &resonant.un));
+            for (m, o) in mic_cells.iter().zip(&mut out.mics) {
+                o.push(a.pressure_at(m));
+            }
+        }
         out.wire_force.push(wire_total);
 
         if p.record_energy {
-            let mut e = batter.kinetic_and_potential(c2b, b1, k)
-                + resonant.kinetic_and_potential(c2r, b1, k)
+            let mut e = batter.kinetic_and_potential(c2b, b1b, k)
+                + resonant.kinetic_and_potential(c2r, b1r, k)
                 + gone;
+            if let Some(a) = &volume_air {
+                e += a.energy();
+            }
             let dv_new = batter.node_sum(&batter.un) - resonant.node_sum(&resonant.un) - static_dv;
             e += 0.5 * air * dv * dv_new;
             for (t, lam) in wlam.iter().enumerate() {

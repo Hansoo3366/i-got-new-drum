@@ -429,7 +429,7 @@ impl Membrane {
     }
 
     /// 격자를 그대로 두고 손실을 (B0, B1)로 바꾼다. `add_mass`보다 먼저 부른다.
-    fn set_loss(&mut self, b0: f64, b1: f64, k: f64) {
+    pub(crate) fn set_loss(&mut self, b0: f64, b1: f64, k: f64) {
         let c2 = self.lam * self.h * self.h / (k * k);
         self.a = 1.0 / (1.0 + b0 * k);
         self.b0k = b0 * k;
@@ -438,7 +438,7 @@ impl Membrane {
     }
 
     /// 격자를 그대로 두고 면밀도를 `extra` [kg/m²] 늘린다.
-    fn add_mass(&mut self, extra: f64) {
+    pub(crate) fn add_mass(&mut self, extra: f64) {
         let ratio = 1.0 + extra * self.h * self.h / self.cell;
         self.cell *= ratio;
         self.lam /= ratio;
@@ -451,7 +451,7 @@ impl Membrane {
     }
 
     /// 모든 노드의 (번호, x, y). 중심이 원점이다.
-    fn positions(&self) -> Vec<(usize, f64, f64)> {
+    pub(crate) fn positions(&self) -> Vec<(usize, f64, f64)> {
         let mut out = Vec::with_capacity(self.nodes());
         for (j, (s, e)) in self.spans.iter().enumerate() {
             for i in *s..*e {
@@ -748,36 +748,16 @@ pub fn gap_at(c: usize, nodes: usize, preload_m: f64, sag_m: f64) -> f64 {
     preload_m - sag_m * 4.0 * xi * (1.0 - xi)
 }
 
-pub fn simulate(p: &Params) -> Result<Output, String> {
-    simulate_with(p, &[])
+/// 두 막(손실·반 칸 질량·방사 고리까지)과 에너지에 쓰는 B1. 한 타 솔버와 연주 엔진이 같이 쓴다.
+pub(crate) struct Heads {
+    pub(crate) batter: Membrane,
+    pub(crate) resonant: Membrane,
+    pub(crate) b1b: f64,
+    pub(crate) b1r: f64,
+    pub(crate) extra_mass: f64,
 }
 
-/// 관측점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m]. 아랫막까지의 거리에는 깊이를 더한다.
-pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
-    run(p, probes, None, &[])
-}
-
-/// 3차원 바깥 공기(`air_volume`)의 압력을 점마다 기록한다(실험용). 점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m].
-pub fn simulate_with_mics(p: &Params, mics: &[[f64; 3]]) -> Result<Output, String> {
-    run(p, &[], None, mics)
-}
-
-/// 스틱 접촉 대신 정해진 힘 F(t) [N]을 윗막의 팁 원판에 가한다(실험용). 에너지 기록은 지원하지 않는다.
-pub fn simulate_forced(p: &Params, force: &[f64]) -> Result<Output, String> {
-    if p.record_energy {
-        return Err("정해진 힘에서는 에너지를 기록하지 않습니다".into());
-    }
-    run(p, &[], Some(force), &[])
-}
-
-fn run(
-    p: &Params,
-    probes: &[[f64; 3]],
-    forced: Option<&[f64]>,
-    mics: &[[f64; 3]],
-) -> Result<Output, String> {
-    let k = 1.0 / p.fs;
-    let steps = (p.seconds * p.fs).round() as usize;
+pub(crate) fn setup_heads(p: &Params, k: f64) -> Result<Heads, String> {
     let room = if p.air_volume.is_some() {
         HEAD_HEADROOM
     } else {
@@ -825,6 +805,110 @@ fn run(
     }
     batter.build_rings(DRY_DISTANCE_M, -1.0, k);
     resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k);
+    Ok(Heads {
+        batter,
+        resonant,
+        b1b,
+        b1r,
+        extra_mass,
+    })
+}
+
+/// 마이크 한 점의 칸 8개와 가중치
+pub(crate) type MicCells = [(usize, f64); 8];
+
+/// 3차원 공기(점성 포함)와 마이크의 칸. 공기가 없으면 마이크와 점성을 거부한다.
+pub(crate) fn setup_air(
+    p: &Params,
+    batter: &Membrane,
+    resonant: &Membrane,
+    k: f64,
+    gel_share: f64,
+    mics: &[[f64; 3]],
+) -> Result<(Option<Air>, Vec<MicCells>), String> {
+    let volume_air = match p.air_volume {
+        Some(cfg) if cfg.inside || cfg.outside => {
+            // 막에 붙는 공기 한 층(켜진 쪽마다)의 강성이 막의 안정 여유를 넘으면 안 된다.
+            let (inner, outer) = touching_cells(&cfg, p.depth_m, k)?;
+            let mut inverse = 0.0;
+            if cfg.inside {
+                inverse += 1.0 / inner;
+            }
+            if cfg.outside {
+                inverse += 1.0 / outer;
+            }
+            let layer = AIR_DENSITY * SOUND_SPEED * SOUND_SPEED * k * k * inverse / 4.0;
+            let light = p
+                .batter
+                .area_density_kg_m2
+                .min(p.resonant.area_density_kg_m2);
+            if layer / light + gel_share > HEAD_HEADROOM - 1.0 {
+                return Err("막이 가벼워 3차원 공기와 안정하게 결합할 수 없습니다".into());
+            }
+            let (bn, rn) = (batter.positions(), resonant.positions());
+            let g = Geometry {
+                radius: p.radius_m,
+                depth: p.depth_m,
+                batter: (&bn, batter.h * batter.h),
+                resonant: (&rn, resonant.h * resonant.h),
+            };
+            let mut a = Air::new(cfg, &g, k, p.record_energy)?;
+            a.set_viscosity(p.air_viscosity_m)?;
+            Some(a)
+        }
+        _ => None,
+    };
+    let mic_cells = match &volume_air {
+        Some(a) => mics
+            .iter()
+            .map(|at| a.mic(*at, p.depth_m))
+            .collect::<Result<Vec<_>, _>>()?,
+        None if mics.is_empty() => Vec::new(),
+        None => return Err("마이크는 3차원 공기에서만 쓸 수 있습니다".into()),
+    };
+    if volume_air.is_none() && p.air_viscosity_m != 0.0 {
+        return Err("공기 점성은 3차원 공기에서만 쓸 수 있습니다".into());
+    }
+    Ok((volume_air, mic_cells))
+}
+
+pub fn simulate(p: &Params) -> Result<Output, String> {
+    simulate_with(p, &[])
+}
+
+/// 관측점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m]. 아랫막까지의 거리에는 깊이를 더한다.
+pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
+    run(p, probes, None, &[])
+}
+
+/// 3차원 바깥 공기(`air_volume`)의 압력을 점마다 기록한다(실험용). 점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m].
+pub fn simulate_with_mics(p: &Params, mics: &[[f64; 3]]) -> Result<Output, String> {
+    run(p, &[], None, mics)
+}
+
+/// 스틱 접촉 대신 정해진 힘 F(t) [N]을 윗막의 팁 원판에 가한다(실험용). 에너지 기록은 지원하지 않는다.
+pub fn simulate_forced(p: &Params, force: &[f64]) -> Result<Output, String> {
+    if p.record_energy {
+        return Err("정해진 힘에서는 에너지를 기록하지 않습니다".into());
+    }
+    run(p, &[], Some(force), &[])
+}
+
+fn run(
+    p: &Params,
+    probes: &[[f64; 3]],
+    forced: Option<&[f64]>,
+    mics: &[[f64; 3]],
+) -> Result<Output, String> {
+    let k = 1.0 / p.fs;
+    let steps = (p.seconds * p.fs).round() as usize;
+    let Heads {
+        mut batter,
+        mut resonant,
+        b1b,
+        b1r,
+        extra_mass,
+    } = setup_heads(p, k)?;
     let probe_taps: Vec<(Vec<Ring>, Vec<Ring>)> = probes
         .iter()
         .map(|q| {
@@ -1108,49 +1192,7 @@ fn run(
     };
     let uniform = p.air && !p.air_volume.is_some_and(|a| a.inside);
     let air = if uniform { air_stiffness(p) } else { 0.0 };
-    let mut volume_air = match p.air_volume {
-        Some(cfg) if cfg.inside || cfg.outside => {
-            // 막에 붙는 공기 한 층(켜진 쪽마다)의 강성이 막의 안정 여유를 넘으면 안 된다.
-            let (inner, outer) = touching_cells(&cfg, p.depth_m, k)?;
-            let mut inverse = 0.0;
-            if cfg.inside {
-                inverse += 1.0 / inner;
-            }
-            if cfg.outside {
-                inverse += 1.0 / outer;
-            }
-            let layer = AIR_DENSITY * SOUND_SPEED * SOUND_SPEED * k * k * inverse / 4.0;
-            let light = p
-                .batter
-                .area_density_kg_m2
-                .min(p.resonant.area_density_kg_m2);
-            if layer / light + gel_share > HEAD_HEADROOM - 1.0 {
-                return Err("막이 가벼워 3차원 공기와 안정하게 결합할 수 없습니다".into());
-            }
-            let (bn, rn) = (batter.positions(), resonant.positions());
-            let g = Geometry {
-                radius: p.radius_m,
-                depth: p.depth_m,
-                batter: (&bn, batter.h * batter.h),
-                resonant: (&rn, resonant.h * resonant.h),
-            };
-            let mut a = Air::new(cfg, &g, k, p.record_energy)?;
-            a.set_viscosity(p.air_viscosity_m)?;
-            Some(a)
-        }
-        _ => None,
-    };
-    let mic_cells = match &volume_air {
-        Some(a) => mics
-            .iter()
-            .map(|at| a.mic(*at, p.depth_m))
-            .collect::<Result<Vec<_>, _>>()?,
-        None if mics.is_empty() => Vec::new(),
-        None => return Err("마이크는 3차원 공기에서만 쓸 수 있습니다".into()),
-    };
-    if volume_air.is_none() && p.air_viscosity_m != 0.0 {
-        return Err("공기 점성은 3차원 공기에서만 쓸 수 있습니다".into());
-    }
+    let (mut volume_air, mic_cells) = setup_air(p, &batter, &resonant, k, gel_share, mics)?;
     let scale = 0.5 * mass * p.speed_m_s * p.speed_m_s;
 
     let mut out = Output {
