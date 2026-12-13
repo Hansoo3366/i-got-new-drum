@@ -44,19 +44,26 @@ fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
 
 /// 반지름 `radius` 원판의 축대칭 모양 `shape(r/R)`에 대한 축상 방사 FIR.
 /// 거리 적분은 가우스–르장드르, 분수 지연은 3차 라그랑주 보간이다.
+/// 첫 탭의 지연(반 스텝을 더한 지연의 올림 − 2)이 음수가 되는 거리는 인과적이지 않아 거부한다.
 pub fn axial_fir(
     radius: f64,
     distance: f64,
     dt: f64,
     nodes: usize,
     shape: impl Fn(f64) -> f64,
-) -> RadiationFir {
+) -> Result<RadiationFir, String> {
     let s_max = sqrt(distance * distance + radius * radius);
     let half = 0.5 * (s_max - distance);
     let mid = 0.5 * (s_max + distance);
     // 가속도가 스텝 중점 값이라 반 스텝을 더한다.
     let delay_of = |s: f64| s / SOUND_SPEED / dt + 0.5;
-    let first = delay_of(distance).ceil() as usize - 2;
+    let nearest = delay_of(distance).ceil();
+    if !(nearest >= 2.0 && delay_of(s_max).is_finite()) {
+        return Err(format!(
+            "관측 거리 {distance} m가 너무 가깝습니다: 방사 FIR의 첫 탭 지연이 음수가 됩니다"
+        ));
+    }
+    let first = nearest as usize - 2;
     let last = delay_of(s_max).ceil() as usize + 1;
     let mut taps = vec![0.0; last - first + 1];
     for (x, w) in gauss_legendre(nodes) {
@@ -77,5 +84,26 @@ pub fn axial_fir(
             taps[base as usize + 1 - k - first] += gain * l;
         }
     }
-    RadiationFir { delay: first, taps }
+    Ok(RadiationFir { delay: first, taps })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 작업 1-3: 지연 d = s/(c·dt) + 1/2의 올림이 2보다 작으면(s ≤ c·dt/2) 첫 탭 지연 base − 2가 음수라
+    /// 거부한다(언더플로 대신 Err). 바로 바깥은 첫 탭 지연 0으로 받는다.
+    #[test]
+    fn axial_fir_rejects_a_distance_closer_than_two_steps() {
+        let dt = 1.0 / 48_000.0;
+        for distance in [0.0, 0.25 * SOUND_SPEED * dt, 0.5 * SOUND_SPEED * dt] {
+            assert!(
+                axial_fir(0.1, distance, dt, 16, |_| 1.0).is_err(),
+                "{distance}"
+            );
+        }
+        let near = axial_fir(0.1, 0.6 * SOUND_SPEED * dt, dt, 16, |_| 1.0).unwrap();
+        assert_eq!(near.delay, 0);
+        assert!(axial_fir(0.1, 1.0, dt, 16, |_| 1.0).is_ok());
+    }
 }

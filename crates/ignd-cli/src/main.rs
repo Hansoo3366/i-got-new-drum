@@ -78,15 +78,25 @@ fn render_snare_spec(text: &str, out: &Path, unhinged: bool) -> Result<(), Strin
         "not_implemented": snare_spec::NOT_IMPLEMENTED,
     });
     write_manifest(&manifest, out)?;
+    warn_switch_guard(&r);
+    Ok(())
+}
+
+/// 클릭 Guard를 통과하지 못한 전환을 화면에 알린다(기본 경로와 프리셋이 같이 쓴다).
+fn warn_switch_guard(r: &SnareRendered) {
     for g in &r.stats.switch_guard {
         if !g.passed {
+            let unmeasured = || "측정 불가".to_string();
+            let jump = g
+                .jump_ratio
+                .map_or_else(unmeasured, |v| format!("{v:.2}배"));
+            let dc = g.dc_ratio.map_or_else(unmeasured, |v| format!("{v:.3}"));
             eprintln!(
-                "경고: {} s의 스트레이너 전환이 클릭 Guard를 통과하지 못했습니다(점프 {:.2}배, DC {:.3})",
-                g.time_s, g.jump_ratio, g.dc_ratio
+                "경고: {} s의 스트레이너 전환이 클릭 Guard를 통과하지 못했습니다(점프 {jump}, DC {dc})",
+                g.time_s
             );
         }
     }
-    Ok(())
 }
 
 /// 연구용 프리셋: 게이트를 통과하지 않은 구성임을 manifest와 화면에 적는다.
@@ -131,6 +141,7 @@ fn write_preset(
         Preset::STATUS,
         Preset::SIGNAL
     );
+    warn_switch_guard(r);
     Ok(())
 }
 

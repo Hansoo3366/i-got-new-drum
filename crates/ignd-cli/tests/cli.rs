@@ -234,3 +234,55 @@ fn research_preset_says_it_is_not_a_gate_pass() {
     let m = std::fs::read_to_string(plain.with_extension("manifest.json")).unwrap();
     assert!(!m.contains("preset"));
 }
+
+/// 프리셋 경로도 기본 경로처럼 클릭 Guard를 통과하지 못한 전환을 화면에 경고한다.
+/// 끝(0.06 s)을 넘는 전환은 DC를 잴 수 없어 통과로 보지 않는다.
+#[test]
+fn preset_warns_when_a_switch_fails_the_click_guard() {
+    let mut v: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string("../../examples/snare_research_close_mic.json").unwrap(),
+    )
+    .unwrap();
+    v["render"]["duration_s"] = 0.06.into();
+    let clean = temp("preset_guard_clean.json");
+    std::fs::write(&clean, v.to_string()).unwrap();
+    v["performance"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "time_s": 0.03, "type": "set_strainer", "engaged": false }));
+    let switched = temp("preset_guard_switch.json");
+    std::fs::write(&switched, v.to_string()).unwrap();
+    let out = temp("preset_guard.wav");
+    let stderr = |spec: &Path| {
+        let r = ignd(&[
+            "render",
+            spec.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8_lossy(&r.stderr).into_owned()
+    };
+    assert!(!stderr(&clean).contains("클릭 Guard"));
+    let warned = stderr(&switched);
+    assert!(
+        warned.contains("경고: 0.03 s의 스트레이너 전환이 클릭 Guard를 통과하지 못했습니다"),
+        "{warned}"
+    );
+    let m: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(out.with_extension("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let guard = &m["stats"]["switch_guard"][0];
+    assert_eq!(guard["passed"], false);
+    // 잴 수 없는 DC는 암묵적인 Infinity → null이 아니라 명시적인 None → null이고, 화면에도 그렇게 적는다.
+    assert!(guard["dc_ratio"].is_null(), "{guard}");
+    assert!(
+        guard["jump_ratio"].as_f64().is_some_and(f64::is_finite),
+        "{guard}"
+    );
+    assert!(warned.contains("DC 측정 불가"), "{warned}");
+    // manifest를 그대로 읽어 들일 수 있다(Option<f64>로 왕복).
+    let back: Option<f64> = serde_json::from_value(guard["dc_ratio"].clone()).unwrap();
+    assert_eq!(back, None);
+}

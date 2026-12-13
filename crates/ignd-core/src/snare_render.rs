@@ -1,18 +1,19 @@
 //! 스네어 명세 → Dry 음압(48 kHz).
 use crate::guard::click_guard;
-use crate::performance::perform_with_mics;
+use crate::performance::perform_mics_only;
 use crate::performance::{perform, LEVER_TIME_S};
 use crate::resample::decimate_by_two;
 use crate::snare_spec::{Quality, SnareSpec};
 use serde::Serialize;
 
-/// 앞선 타격이 있는 전환의 클릭 검사
+/// 앞선 타격이 있는 전환의 클릭 검사. 잴 수 없는 비는 None이고 manifest에 null로 적힌다
+/// (유한한 값은 f64와 같은 숫자로 적힌다).
 #[derive(Debug, Clone, Serialize)]
 pub struct SwitchGuard {
     pub time_s: f64,
     pub passed: bool,
-    pub jump_ratio: f64,
-    pub dc_ratio: f64,
+    pub jump_ratio: Option<f64>,
+    pub dc_ratio: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,7 +40,7 @@ pub fn preset_mix(spec: &SnareSpec) -> Result<(Vec<f64>, SnareStats), String> {
     let (Some(preset), Some(p)) = (spec.render.preset, spec.preset_params()) else {
         return Err("프리셋이 없는 명세입니다".into());
     };
-    let o = perform_with_mics(&p, &spec.score(), &preset.mics(p.radius_m, p.depth_m))?;
+    let o = perform_mics_only(&p, &spec.score(), &preset.mics(p.radius_m, p.depth_m))?;
     if o.diverged || o.mics.iter().flatten().any(|v| !v.is_finite()) {
         return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
     }
@@ -272,5 +273,100 @@ mod tests {
             .any(|t| t.contains("Rayleigh") || t.contains("균일 압력 공동")));
         assert!(!crate::snare_spec::preset_not_implemented().contains(&"3차원 공동 음향"));
         assert!(crate::snare_spec::NOT_IMPLEMENTED.contains(&"3차원 공동 음향"));
+    }
+
+    fn unhinged_preset(edit: impl Fn(&mut serde_json::Value)) -> Result<SnareSpec, String> {
+        let mut v: serde_json::Value = serde_json::from_str(PRESET).unwrap();
+        v["render"]["duration_s"] = 0.06.into();
+        edit(&mut v);
+        SnareSpec::from_json(&v.to_string(), true)
+    }
+
+    /// 작업 1-3: 막 노드만 세던 예산이 3차원 공기 격자를 우회하지 않는다(칸 수와 칸·스텝).
+    /// 등록한 프리셋(14×5.5, 0.42 s)과 최장 30 s는 그대로 받는다.
+    #[test]
+    fn preset_budget_counts_the_air_grid() {
+        let stiff = |v: &mut serde_json::Value, d: f64| {
+            v["instrument"]["diameter_m"] = d.into();
+            for h in ["batter", "resonant"] {
+                v["instrument"][h]["tension_n_per_m"] = 4.0e6.into();
+            }
+        };
+        let huge = unhinged_preset(|v| stiff(v, 10.0)).unwrap_err();
+        assert!(huge.contains("3차원 공기 격자가 너무 큽니다"), "{huge}");
+        let long = unhinged_preset(|v| {
+            stiff(v, 4.0);
+            v["render"]["duration_s"] = 2.0.into();
+        })
+        .unwrap_err();
+        assert!(long.contains("3차원 공기의 계산량"), "{long}");
+        assert!(unhinged_preset(|v| stiff(v, 4.0)).is_ok());
+        assert!(preset(|_| {}).is_ok());
+        assert!(preset(|v| v["render"]["duration_s"] = 30.0.into()).is_ok());
+        // 프리셋이 없으면 공기 예산을 보지 않는다.
+        let mut plain: serde_json::Value = serde_json::from_str(PRESET).unwrap();
+        plain["render"].as_object_mut().unwrap().remove("preset");
+        stiff(&mut plain, 10.0);
+        assert!(SnareSpec::from_json(&plain.to_string(), true).is_ok());
+    }
+
+    /// 작업 1-3: 반지름이 공기 칸보다 작으면(막 면이 비면) 검사에서 거부하고, 검사를 건너뛰어도 렌더는 패닉 대신 Err다.
+    #[test]
+    fn preset_rejects_a_drum_smaller_than_an_air_cell() {
+        let tiny = |v: &mut serde_json::Value| {
+            v["instrument"]["diameter_m"] = 0.02.into();
+            v["instrument"]["strainer"]["wire_length_m"] = 0.01.into();
+        };
+        let e = unhinged_preset(tiny).unwrap_err();
+        assert!(e.contains("공기 면이 없습니다"), "{e}");
+        let mut s = preset(|_| {}).unwrap();
+        s.instrument.diameter_m = 0.02;
+        s.instrument.strainer.wire_length_m = 0.01;
+        // 와이어 검사보다 공기 검사에 먼저 닿도록 와이어를 뺀다.
+        s.instrument.strainer.engaged = false;
+        s.performance.truncate(1);
+        let r = std::panic::catch_unwind(|| render_snare(&s).map(|_| ()));
+        let e = r.expect("패닉하면 안 됩니다").unwrap_err();
+        assert!(e.contains("공기 면이 없습니다"), "{e}");
+    }
+
+    /// 작업 1-3: realistic 범위 안이어도 3차원 공기와 안정하게 결합할 수 없는 막(깊이 0.05, 면밀도 0.05)은
+    /// 렌더가 아니라 명세 검사에서 거부한다. 같은 막도 기본 경로는 받는다.
+    #[test]
+    fn preset_runtime_air_checks_happen_at_validation() {
+        let light = |v: &mut serde_json::Value| {
+            v["instrument"]["depth_m"] = 0.05.into();
+            for h in ["batter", "resonant"] {
+                v["instrument"][h]["area_density_kg_m2"] = 0.05.into();
+            }
+        };
+        let e = preset(light).unwrap_err();
+        assert!(e.contains("막이 가벼워"), "{e}");
+        let mut plain: serde_json::Value = serde_json::from_str(PRESET).unwrap();
+        plain["render"].as_object_mut().unwrap().remove("preset");
+        light(&mut plain);
+        assert!(SnareSpec::from_json(&plain.to_string(), false).is_ok());
+    }
+
+    /// 작업 1-3: 렌더 끝(마지막 스텝)에 놓인 타격은 한 번도 실행되지 않으므로 거부한다. 마지막 스텝 안쪽은 받는다.
+    #[test]
+    fn strike_at_the_end_of_the_render_is_rejected() {
+        let at = |t: f64, quality: &str| {
+            let text = include_str!("../../../tests/golden/snare_off.spec.json")
+                .replace("\"draft\"", &format!("\"{quality}\""))
+                .replace("\"duration_s\": 0.4", "\"duration_s\": 0.1");
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v["performance"][0]["time_s"] = t.into();
+            SnareSpec::from_json(&v.to_string(), false)
+        };
+        for (quality, fs) in [("draft", 48_000.0), ("production", 96_000.0)] {
+            let e = at(0.1, quality).unwrap_err();
+            assert!(e.contains("실행되지 않습니다"), "{e}");
+            assert!(at(0.1 - 0.4 / fs, quality).is_err(), "{quality}");
+            let last = at(0.1 - 1.0 / fs, quality).unwrap();
+            let s = last.score();
+            let start = (s.strikes[0].time_s * fs).round();
+            assert!(start < (0.1 * fs).round(), "{quality}");
+        }
     }
 }

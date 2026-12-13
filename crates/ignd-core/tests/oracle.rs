@@ -237,7 +237,7 @@ fn uniform_piston_matches_closed_form() {
     // 균일 피스톤의 축상 음압은 닫힌 형태가 있다: p = ρc[v(t - z/c) - v(t - √(z²+R²)/c)]
     let (r, z) = (0.1778, 1.0);
     let dt = 1.0 / 192_000.0;
-    let fir = axial_fir(r, z, dt, 128, |_| 1.0);
+    let fir = axial_fir(r, z, dt, 128, |_| 1.0).unwrap();
     let t1 = z / SOUND_SPEED;
     let t2 = (z * z + r * r).sqrt() / SOUND_SPEED;
     for f in [100.0, 1000.0, 5000.0, 10_000.0] {

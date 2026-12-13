@@ -2,7 +2,10 @@
 //!
 //! 좌표: 아래쪽이 +. 윗막이 +로 내려가면 공동 부피가 줄고(압력 상승), 아랫막이 +로 내려가면 는다.
 //! 공기는 p = K·ΔV, K = ρc²/V0, ΔV = ∫u_b dS - ∫u_r dS로 선형이고, 도약 격자에서 정확히 보존된다.
-use crate::air::{touching_cells, wall_mass, Air, AirVolume, Geometry, HEAD_HEADROOM};
+use crate::air::{
+    check_viscosity, grid, touching_cells, wall_mass, Air, AirVolume, Geometry, Grid, MicWeights,
+    HEAD_HEADROOM,
+};
 use crate::collision::Law;
 use crate::contact::{CONTACT_STIFFNESS, STICK_EFFECTIVE_MASS_KG, TIP_CONTACT_RADIUS_M};
 use crate::math::{sqrt, PI};
@@ -334,9 +337,15 @@ pub(crate) struct Ring {
 
 impl Ring {
     /// 거리 s의 점원: 지연을 3차 라그랑주 4탭으로 나눈다. lag[i]는 지연 base + 1 - i.
-    fn at(s: f64, gain: f64, k: f64) -> Ring {
+    /// 첫 탭의 지연 base - 2가 음수(소리가 2스텝 안에 닿는 거리)면 인과적이지 않아 거부한다.
+    fn at(s: f64, gain: f64, k: f64) -> Result<Ring, String> {
         let d = s / SOUND_SPEED / k;
         let base = d.ceil();
+        if !(base >= 2.0 && base.is_finite()) {
+            return Err(format!(
+                "관측점이 막 노드에 너무 가깝습니다: 거리 {s} m는 소리가 두 스텝 안에 닿습니다"
+            ));
+        }
         let mu = base - d;
         let lag = [
             -mu * (mu - 1.0) * (mu - 2.0) / 6.0,
@@ -348,10 +357,10 @@ impl Ring {
         for (i, l) in lag.iter().enumerate() {
             taps[3 - i] = gain / s * l;
         }
-        Ring {
+        Ok(Ring {
             delay: base as usize - 2,
             taps,
-        }
+        })
     }
 }
 
@@ -381,7 +390,14 @@ pub(crate) struct Membrane {
 
 impl Membrane {
     /// `headroom`: 장력이 T0의 몇 배까지 커져도 격자가 안정하도록 잡을지(1이면 기본 격자).
-    pub(crate) fn new(head: &Head, radius: f64, k: f64, damping: bool, headroom: f64) -> Self {
+    /// 격자 칸이 반지름보다 커서 한 칸도 생기지 않으면(장력이 아주 크거나 면밀도가 아주 작을 때) 거부한다.
+    pub(crate) fn new(
+        head: &Head,
+        radius: f64,
+        k: f64,
+        damping: bool,
+        headroom: f64,
+    ) -> Result<Self, String> {
         let c2 = head.tension_n_per_m / head.area_density_kg_m2;
         let (b0, b1) = if damping {
             (DAMPING_B0, DAMPING_B1)
@@ -391,6 +407,11 @@ impl Membrane {
         // 안정 조건 k²c²λ/4 + k·B1·c²λ ≤ 1, λ_max = 8/h² (감쇠 유무와 무관하게 같은 격자)
         let h_min = sqrt(headroom * c2 * k * k * (2.0 + 8.0 * DAMPING_B1 / k));
         let half = (radius / (h_min * 1.001)).floor() as usize;
+        if half == 0 {
+            return Err(format!(
+                "막 격자 칸({h_min} m)이 반지름({radius} m)보다 커서 격자가 생기지 않습니다. 장력을 줄이거나 면밀도를 늘리세요"
+            ));
+        }
         let h = radius / half as f64;
         let n = 2 * half + 1;
         let inside = |i: usize, j: usize| {
@@ -406,7 +427,7 @@ impl Membrane {
             .collect();
         let cell = head.area_density_kg_m2 * h * h;
         let a = 1.0 / (1.0 + b0 * k);
-        Membrane {
+        Ok(Membrane {
             n,
             half,
             h,
@@ -425,7 +446,7 @@ impl Membrane {
             ring_sum: [Vec::new(), Vec::new(), Vec::new()],
             volume: 0.0,
             volume_prev: 0.0,
-        }
+        })
     }
 
     /// 격자를 그대로 두고 손실을 (B0, B1)로 바꾼다. `add_mass`보다 먼저 부른다.
@@ -467,7 +488,7 @@ impl Membrane {
 
     /// 축상 거리 z에서 각 노드까지의 지연을 3차 라그랑주 4탭으로 나눈 고리.
     /// 같은 거리(i²+j²)의 노드는 한 고리로 묶는다.
-    pub(crate) fn build_rings(&mut self, z: f64, sign: f64, k: f64) {
+    pub(crate) fn build_rings(&mut self, z: f64, sign: f64, k: f64) -> Result<(), String> {
         let mut classes: Vec<usize> = Vec::new();
         let mut index = vec![usize::MAX; 2 * self.half * self.half + 1];
         for (j, (s, e)) in self.spans.iter().enumerate() {
@@ -490,13 +511,14 @@ impl Membrane {
                 let s = sqrt(z * z + rho * rho);
                 Ring::at(s, gain, k)
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let count = self.rings.len();
         self.ring_sum = [vec![0.0; count], vec![0.0; count], vec![0.0; count]];
+        Ok(())
     }
 
     /// 관측점(막 중심 기준 x, y와 막 위 높이 z)에서 노드별 지연과 4탭. 고리로 묶을 수 없어 노드마다 계산한다.
-    fn probe_taps(&self, at: [f64; 3], sign: f64, k: f64) -> Vec<Ring> {
+    fn probe_taps(&self, at: [f64; 3], sign: f64, k: f64) -> Result<Vec<Ring>, String> {
         let gain = sign * AIR_DENSITY / (2.0 * PI) * self.h * self.h;
         let mut out = Vec::with_capacity(self.nodes());
         for (j, (s, e)) in self.spans.iter().enumerate() {
@@ -504,10 +526,10 @@ impl Membrane {
             for i in *s..*e {
                 let dx = at[0] - (i as f64 - self.half as f64) * self.h;
                 let r = sqrt(dx * dx + dy * dy + at[2] * at[2]);
-                out.push(Ring::at(r, gain, k));
+                out.push(Ring::at(r, gain, k)?);
             }
         }
-        out
+        Ok(out)
     }
 
     /// 이 스텝의 노드별 가속도를 관측점 음압에 싣는다. `advance` 뒤에 부른다(un은 두 스텝 전 값).
@@ -769,8 +791,8 @@ pub(crate) fn setup_heads(p: &Params, k: f64) -> Result<Heads, String> {
         k,
         p.damping,
         p.tension_headroom * room,
-    );
-    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, room);
+    )?;
+    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, room)?;
     let (mut b1b, mut b1r) = if p.damping {
         (DAMPING_B1, DAMPING_B1)
     } else {
@@ -803,8 +825,8 @@ pub(crate) fn setup_heads(p: &Params, k: f64) -> Result<Heads, String> {
             resonant.add_mass(extra_mass);
         }
     }
-    batter.build_rings(DRY_DISTANCE_M, -1.0, k);
-    resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k);
+    batter.build_rings(DRY_DISTANCE_M, -1.0, k)?;
+    resonant.build_rings(DRY_DISTANCE_M + p.depth_m, 1.0, k)?;
     Ok(Heads {
         batter,
         resonant,
@@ -815,18 +837,17 @@ pub(crate) fn setup_heads(p: &Params, k: f64) -> Result<Heads, String> {
 }
 
 /// 마이크 한 점의 칸 8개와 가중치
-pub(crate) type MicCells = [(usize, f64); 8];
+pub(crate) type MicCells = MicWeights;
 
-/// 3차원 공기(점성 포함)와 마이크의 칸. 공기가 없으면 마이크와 점성을 거부한다.
-pub(crate) fn setup_air(
+/// 3차원 공기를 막·점성·마이크와 함께 세울 수 있는지 메모리를 잡지 않고 확인하고 격자 치수를 돌려준다.
+/// `setup_air`와 명세 검사가 같이 쓴다(검사를 통과한 명세가 렌더에서 실패하지 않도록).
+pub(crate) fn check_air(
     p: &Params,
-    batter: &Membrane,
-    resonant: &Membrane,
     k: f64,
     gel_share: f64,
     mics: &[[f64; 3]],
-) -> Result<(Option<Air>, Vec<MicCells>), String> {
-    let volume_air = match p.air_volume {
+) -> Result<Option<Grid>, String> {
+    match p.air_volume {
         Some(cfg) if cfg.inside || cfg.outside => {
             // 막에 붙는 공기 한 층(켜진 쪽마다)의 강성이 막의 안정 여유를 넘으면 안 된다.
             let (inner, outer) = touching_cells(&cfg, p.depth_m, k)?;
@@ -845,31 +866,45 @@ pub(crate) fn setup_air(
             if layer / light + gel_share > HEAD_HEADROOM - 1.0 {
                 return Err("막이 가벼워 3차원 공기와 안정하게 결합할 수 없습니다".into());
             }
-            let (bn, rn) = (batter.positions(), resonant.positions());
-            let g = Geometry {
-                radius: p.radius_m,
-                depth: p.depth_m,
-                batter: (&bn, batter.h * batter.h),
-                resonant: (&rn, resonant.h * resonant.h),
-            };
-            let mut a = Air::new(cfg, &g, k, p.record_energy)?;
-            a.set_viscosity(p.air_viscosity_m)?;
-            Some(a)
+            let g = grid(&cfg, p.radius_m, p.depth_m, k)?;
+            check_viscosity(&cfg, g.h, k, p.air_viscosity_m)?;
+            for at in mics {
+                g.mic(&cfg, *at, p.depth_m)?;
+            }
+            Ok(Some(g))
         }
-        _ => None,
-    };
-    let mic_cells = match &volume_air {
-        Some(a) => mics
-            .iter()
-            .map(|at| a.mic(*at, p.depth_m))
-            .collect::<Result<Vec<_>, _>>()?,
-        None if mics.is_empty() => Vec::new(),
-        None => return Err("마이크는 3차원 공기에서만 쓸 수 있습니다".into()),
-    };
-    if volume_air.is_none() && p.air_viscosity_m != 0.0 {
-        return Err("공기 점성은 3차원 공기에서만 쓸 수 있습니다".into());
+        _ if !mics.is_empty() => Err("마이크는 3차원 공기에서만 쓸 수 있습니다".into()),
+        _ if p.air_viscosity_m != 0.0 => Err("공기 점성은 3차원 공기에서만 쓸 수 있습니다".into()),
+        _ => Ok(None),
     }
-    Ok((volume_air, mic_cells))
+}
+
+/// 3차원 공기(점성 포함)와 마이크의 칸. 공기가 없으면 마이크와 점성을 거부한다.
+pub(crate) fn setup_air(
+    p: &Params,
+    batter: &Membrane,
+    resonant: &Membrane,
+    k: f64,
+    gel_share: f64,
+    mics: &[[f64; 3]],
+) -> Result<(Option<Air>, Vec<MicCells>), String> {
+    let Some(cfg) = check_air(p, k, gel_share, mics)?.and(p.air_volume) else {
+        return Ok((None, Vec::new()));
+    };
+    let (bn, rn) = (batter.positions(), resonant.positions());
+    let g = Geometry {
+        radius: p.radius_m,
+        depth: p.depth_m,
+        batter: (&bn, batter.h * batter.h),
+        resonant: (&rn, resonant.h * resonant.h),
+    };
+    let mut a = Air::new(cfg, &g, k, p.record_energy)?;
+    a.set_viscosity(p.air_viscosity_m)?;
+    let mic_cells = mics
+        .iter()
+        .map(|at| a.mic(*at, p.depth_m))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((Some(a), mic_cells))
 }
 
 pub fn simulate(p: &Params) -> Result<Output, String> {
@@ -912,12 +947,12 @@ fn run(
     let probe_taps: Vec<(Vec<Ring>, Vec<Ring>)> = probes
         .iter()
         .map(|q| {
-            (
-                batter.probe_taps(*q, -1.0, k),
-                resonant.probe_taps([q[0], q[1], q[2] + p.depth_m], 1.0, k),
-            )
+            Ok((
+                batter.probe_taps(*q, -1.0, k)?,
+                resonant.probe_taps([q[0], q[1], q[2] + p.depth_m], 1.0, k)?,
+            ))
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     let c2b = p.batter.tension_n_per_m / (p.batter.area_density_kg_m2 + extra_mass);
     let c2r = p.resonant.tension_n_per_m / (p.resonant.area_density_kg_m2 + extra_mass);
 
@@ -1481,7 +1516,7 @@ mod tests {
             area_density_kg_m2: 0.353,
         };
         for (hz, zeta, damping) in [(400.0, 0.0, false), (400.0, 0.05, true), (800.0, 0.1, true)] {
-            let mut m = Membrane::new(&head, 0.1778, k, false, 1.0);
+            let mut m = Membrane::new(&head, 0.1778, k, false, 1.0).unwrap();
             let gel = Gel {
                 center_m: [0.0, 0.0],
                 mass_kg: 4.0e-3,
@@ -1551,7 +1586,7 @@ mod tests {
             tension_n_per_m: 3000.0,
             area_density_kg_m2: 0.353,
         };
-        let m = Membrane::new(&head, 0.1778, 1.0 / 96_000.0, true, 1.0);
+        let m = Membrane::new(&head, 0.1778, 1.0 / 96_000.0, true, 1.0).unwrap();
         let gel = Gel {
             center_m: [-0.1031, -0.1031],
             mass_kg: 4.0e-3,
@@ -1573,7 +1608,7 @@ mod tests {
             tension_n_per_m: 3000.0,
             area_density_kg_m2: 0.353,
         };
-        let mut m = Membrane::new(&head, 0.1778, k, false, 1.0);
+        let mut m = Membrane::new(&head, 0.1778, k, false, 1.0).unwrap();
         let gel = Gel {
             center_m: [0.0, 0.0],
             mass_kg: 4.0e-3,
@@ -1623,7 +1658,7 @@ mod tests {
         for (s0, s1) in [(20.0, 5.0e-4), (200.0, 0.0), (20.0, 2.0e-3)] {
             let c2 = head.tension_n_per_m / head.area_density_kg_m2;
             let b1 = s1 / (2.0 * c2);
-            let mut m = Membrane::new(&head, 0.1778, k, true, 1.0);
+            let mut m = Membrane::new(&head, 0.1778, k, true, 1.0).unwrap();
             m.set_loss(0.5 * s0, b1, k);
             let kh = PI / 4.0;
             for (q, x, y) in m.positions() {
@@ -1655,7 +1690,7 @@ mod tests {
             tension_n_per_m: 3000.0,
             area_density_kg_m2: 0.106,
         };
-        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0);
+        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0).unwrap();
         m.set_loss(10.0, 1.0e-8, K);
         let c2 = 3000.0 / 0.106;
         assert!((m.b0k - 10.0 * K).abs() < 1e-18);
@@ -1672,13 +1707,13 @@ mod tests {
             tension_n_per_m: 3000.0,
             area_density_kg_m2: 0.353,
         };
-        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0);
+        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0).unwrap();
         let at = [
             FAR * sin(theta) * cos(phi),
             FAR * sin(theta) * sin(phi),
             FAR * cos(theta),
         ];
-        let taps = m.probe_taps(at, 1.0, K);
+        let taps = m.probe_taps(at, 1.0, K).unwrap();
         let steps = 14_600;
         let mut out = vec![0.0; steps + 400];
         for step in 0..steps {
@@ -1837,7 +1872,7 @@ mod tests {
         let (radius, area) = (0.1778, PI * 0.1778 * 0.1778);
         let eta = 4.9e5;
         let period = |amplitude: f64, eta: f64| -> f64 {
-            let mut m = Membrane::new(&head, radius, K, false, 2.0);
+            let mut m = Membrane::new(&head, radius, K, false, 2.0).unwrap();
             for j in 0..m.n {
                 let (s, e) = m.spans[j];
                 for i in s..e {
@@ -1939,5 +1974,39 @@ mod tests {
         for (a, b) in o.pressure.iter().zip(&o.probes[0]) {
             assert!((a - b).abs() <= 1e-9 * peak);
         }
+    }
+
+    /// 작업 1-3: 초고장력(--unhinged)으로 격자 칸이 반지름보다 크면 half = 0, h = ∞ 대신 Err다.
+    #[test]
+    fn membrane_without_a_single_cell_is_rejected() {
+        let k = 1.0 / 96_000.0;
+        let stiff = Head {
+            tension_n_per_m: 1.0e12,
+            area_density_kg_m2: 1.0e-3,
+        };
+        let e = Membrane::new(&stiff, 0.1778, k, true, 1.0).err().unwrap();
+        assert!(e.contains("격자가 생기지 않습니다"), "{e}");
+        let p = Params {
+            batter: stiff,
+            seconds: 0.001,
+            ..Params::default()
+        };
+        assert!(simulate(&p).is_err());
+        assert!(crate::performance::perform(&p, &Default::default()).is_err());
+    }
+
+    /// 작업 1-3: 막 노드에 아주 가까운 관측점(소리가 두 스텝 안에 닿음)은 지연 언더플로 대신 Err다.
+    #[test]
+    fn probe_closer_than_two_steps_is_rejected() {
+        assert!(Ring::at(1.0e-3, 1.0, 1.0 / 96_000.0).is_err());
+        assert!(Ring::at(0.0, 1.0, 1.0 / 96_000.0).is_err());
+        assert_eq!(Ring::at(1.0, 1.0, 1.0 / 96_000.0).unwrap().delay, 278);
+        let p = Params {
+            seconds: 0.001,
+            ..Params::default()
+        };
+        let e = simulate_with(&p, &[[0.0, 0.0, 1.0e-3]]).err().unwrap();
+        assert!(e.contains("너무 가깝습니다"), "{e}");
+        assert!(simulate_with(&p, &[[0.0, 0.0, 0.5]]).is_ok());
     }
 }

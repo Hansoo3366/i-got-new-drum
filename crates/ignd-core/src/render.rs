@@ -141,7 +141,7 @@ pub fn render(spec: &Spec, cfg: &SolverConfig) -> Result<Rendered, String> {
             dt,
             cfg.radiation_nodes,
             |rho| mode.shape(rho, 0.0),
-        );
+        )?;
         // 선형 시불변이므로 긴 응답 대신 짧은 접촉력에 방사 FIR을 먼저 걸어도 같다.
         let gain = contact::tip_shape(mode, spec.instrument.radius_m, strike) / mode.mass;
         let mut drive = vec![0.0; contact.force.len() + fir.taps.len()];

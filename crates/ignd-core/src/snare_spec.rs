@@ -10,6 +10,9 @@ pub const SCHEMA_VERSION: &str = "0.2-g1";
 /// 한 번에 계산할 수 있는 막 노드 수와 노드·스텝의 상한(수치 방어선이며 물성 제한이 아니다)
 pub const MAX_NODES: usize = 1_500_000;
 pub const MAX_NODE_STEPS: f64 = 2.0e11;
+/// 연구용 프리셋의 3차원 공기 칸 수와 칸·스텝의 상한(수치 방어선, 막 노드와 따로 센다)
+pub const MAX_AIR_CELLS: f64 = 4.0e6;
+pub const MAX_AIR_CELL_STEPS: f64 = 2.0e11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,7 +104,8 @@ pub struct RenderSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
-    /// 막 손실 문헌의 시뮬레이션 값, 안팎 3차원 공기(성긴 8층)와 점성, 가상 근접 마이크의 믹스. 한 타만.
+    /// 막 손실 문헌의 시뮬레이션 값, 안팎 3차원 공기(성긴 8층)와 점성, 가상 근접 마이크의 믹스.
+    /// 연주 엔진으로 풀어 연타와 스트레이너 전환을 받는다(예압은 0만).
     ResearchCloseMic,
 }
 
@@ -228,6 +232,14 @@ impl SnareSpec {
                 } => {
                     strikes += 1;
                     check("strike.time_s", *time_s, 0.0, self.render.duration_s)?;
+                    // 연주 엔진은 round(t·fs)번째 스텝에 타격을 시작한다. 마지막 스텝 뒤면 한 번도 치지 않는다.
+                    if (time_s * self.fs()).round() >= (self.render.duration_s * self.fs()).round()
+                    {
+                        return Err(format!(
+                            "타격 시각 {time_s} s가 렌더 끝({} s)의 마지막 스텝 뒤라 타격이 실행되지 않습니다",
+                            self.render.duration_s
+                        ));
+                    }
                     check("strike.speed_m_s", *speed_m_s, 0.01, 30.0)?;
                     let r = crate::math::hypot(*x, *y);
                     if !(r.is_finite() && r < limit) {
@@ -257,6 +269,31 @@ impl SnareSpec {
         if work > MAX_NODE_STEPS {
             return Err(format!(
                 "계산량이 너무 큽니다: 노드·스텝 {work:.1e} (상한 {MAX_NODE_STEPS:e})"
+            ));
+        }
+        self.check_preset_air()
+    }
+
+    /// 프리셋의 3차원 공기: 렌더와 같은 검사(막 결합 안정, 격자, 점성, 마이크)와 칸·스텝 예산.
+    fn check_preset_air(&self) -> Result<(), String> {
+        let (Some(preset), Some(p)) = (self.render.preset, self.preset_params()) else {
+            return Ok(());
+        };
+        let k = 1.0 / self.fs();
+        let mics = preset.mics(p.radius_m, p.depth_m);
+        let Some(g) = crate::snare::check_air(&p, k, 0.0, &mics)? else {
+            return Ok(());
+        };
+        let cells = g.cells();
+        if cells > MAX_AIR_CELLS {
+            return Err(format!(
+                "3차원 공기 격자가 너무 큽니다: 약 {cells:.0} 칸 (상한 {MAX_AIR_CELLS:e})"
+            ));
+        }
+        let work = cells * self.fs() * self.render.duration_s;
+        if work > MAX_AIR_CELL_STEPS {
+            return Err(format!(
+                "3차원 공기의 계산량이 너무 큽니다: 칸·스텝 {work:.1e} (상한 {MAX_AIR_CELL_STEPS:e})"
             ));
         }
         Ok(())
@@ -292,7 +329,7 @@ impl SnareSpec {
         })
     }
 
-    /// 두 막의 노드 수 추정: 원 넓이 ÷ 격자 넓이(CFL 한계 격자)
+    /// 두 막의 노드 수 추정: 원 넓이 ÷ 격자 넓이(CFL 한계 격자). 프리셋의 3차원 공기는 `check_preset_air`가 따로 센다.
     fn node_estimate(&self) -> f64 {
         let k = 1.0 / self.fs();
         let r = 0.5 * self.instrument.diameter_m;

@@ -410,3 +410,30 @@ fn research_energy_balance_with_strong_head_loss() {
     assert!(!o.diverged);
     assert!(o.max_step_increase < 1e-11, "{}", o.max_step_increase);
 }
+
+/// 작업 1-4: 마이크만 쓰는 경로(Dry 방사 생략)는 연타·전환이 있어도 마이크·와이어·레버 일이 비트 단위로 같고, Dry는 비어 있다.
+#[test]
+fn mics_only_path_matches_the_full_path_bit_for_bit() {
+    use ignd_core::performance::{perform_mics_only, perform_with_mics};
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let s = score(
+        vec![hit(0.0, [0.0, 0.3], 5.0), hit(0.01, [0.2, 0.1], 2.0)],
+        vec![Switch {
+            time_s: 0.015,
+            engaged: false,
+        }],
+    );
+    let p = research(0.03);
+    let full = perform_with_mics(&p, &s, &MICS).unwrap();
+    let lean = perform_mics_only(&p, &s, &MICS).unwrap();
+    assert!(!full.diverged && !lean.diverged);
+    for m in 0..2 {
+        assert!(bits(&full.mics[m]) == bits(&lean.mics[m]), "mic {m}");
+    }
+    assert!(bits(&full.wire_force) == bits(&lean.wire_force));
+    assert!(bits(&full.strike_force) == bits(&lean.strike_force));
+    assert_eq!(full.lever_work_j.to_bits(), lean.lever_work_j.to_bits());
+    assert!(full.pressure.iter().any(|v| *v != 0.0));
+    assert!(lean.pressure.is_empty() && lean.batter_pressure.is_empty());
+    assert!(lean.resonant_pressure.is_empty());
+}

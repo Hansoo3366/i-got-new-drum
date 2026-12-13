@@ -148,6 +148,21 @@ pub fn perform_with_mics(
     score: &Performance,
     mics: &[[f64; 3]],
 ) -> Result<Output, String> {
+    run(p, score, mics, true)
+}
+
+/// `perform_with_mics`와 같되 Dry 음압(축상 방사)을 계산하지 않는다. `pressure`, `batter_pressure`,
+/// `resonant_pressure`는 비어 있다. 마이크만 쓰는 연구용 프리셋의 낭비를 없앤다(마이크 값은 비트 단위로 같다).
+pub fn perform_mics_only(
+    p: &Params,
+    score: &Performance,
+    mics: &[[f64; 3]],
+) -> Result<Output, String> {
+    run(p, score, mics, false)
+}
+
+/// `dry`가 거짓이면 두 막의 방사를 건너뛴다(방사는 막·공기·와이어 상태를 바꾸지 않는다).
+fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<Output, String> {
     if p.stick_bending
         || p.tension_modulation != 0.0
         || p.tension_headroom != 1.0
@@ -303,10 +318,11 @@ pub fn perform_with_mics(
     let uniform = p.air && !p.air_volume.is_some_and(|a| a.inside);
     let air = if uniform { air_stiffness(p) } else { 0.0 };
     let (mut volume_air, mic_cells) = setup_air(p, &batter, &resonant, k, 0.0, mics)?;
+    let dry_len = if dry { steps } else { 0 };
     let mut out = Output {
-        pressure: vec![0.0; steps],
-        batter_pressure: vec![0.0; steps],
-        resonant_pressure: vec![0.0; steps],
+        pressure: vec![0.0; dry_len],
+        batter_pressure: vec![0.0; dry_len],
+        resonant_pressure: vec![0.0; dry_len],
         batter_nodes: batter.nodes(),
         resonant_nodes: resonant.nodes(),
         contact_points: wn * strands,
@@ -318,6 +334,8 @@ pub fn perform_with_mics(
     let mut gone = 0.0; // 물러난 스틱의 운동에너지
     let mut injected = 0.0;
     let mut previous = static_energy;
+    // 이번 스텝에 접촉 중인 스틱(스텝마다 새로 할당하지 않는다)
+    let mut live: Vec<usize> = Vec::with_capacity(sticks.len());
 
     for step in 0..steps {
         // 이번 스텝에 시작하는 타격
@@ -361,7 +379,7 @@ pub fn perform_with_mics(
             }
         }
         // 스틱들(윗막)
-        let mut live: Vec<usize> = Vec::new();
+        live.clear();
         for (i, s) in sticks.iter_mut().enumerate() {
             if s.active && !s.retired {
                 s.x_free = 2.0 * s.x - s.xp;
@@ -508,8 +526,10 @@ pub fn perform_with_mics(
             }
         }
 
-        batter.radiate(step, k, &mut out.batter_pressure);
-        resonant.radiate(step, k, &mut out.resonant_pressure);
+        if dry {
+            batter.radiate(step, k, &mut out.batter_pressure);
+            resonant.radiate(step, k, &mut out.resonant_pressure);
+        }
         out.batter_volume.push(batter.volume);
         out.resonant_volume.push(resonant.volume);
         if !batter.volume.is_finite() || batter.volume.abs() > 1e3 {
@@ -519,7 +539,7 @@ pub fn perform_with_mics(
             break;
         }
     }
-    for i in 0..steps {
+    for i in 0..dry_len {
         out.pressure[i] = out.batter_pressure[i] + out.resonant_pressure[i];
     }
     out.lever_work_j = lever_work;

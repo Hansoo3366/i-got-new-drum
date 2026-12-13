@@ -85,6 +85,128 @@ pub(crate) fn cell_size(cfg: &AirVolume, depth: f64, k: f64) -> Result<f64, Stri
     Ok(h)
 }
 
+/// 3차원 공기 격자의 치수. `Air::new`와 명세 검사(예산·마이크)가 같은 계산을 쓴다.
+pub(crate) struct Grid {
+    pub(crate) h: f64,
+    pub(crate) nd: usize,
+    /// 바깥 층의 두께(막에 가까운 순). 개수가 윗막 면의 z다.
+    pub(crate) outer: Vec<f64>,
+    pub(crate) half: usize,
+    pub(crate) nx: usize,
+    pub(crate) ny: usize,
+    pub(crate) nz: usize,
+}
+
+/// 메모리를 잡지 않고 격자 치수를 정한다. 막 면이 한 칸도 없으면(반지름이 칸보다 작으면) 거부한다.
+pub(crate) fn grid(cfg: &AirVolume, radius: f64, depth: f64, k: f64) -> Result<Grid, String> {
+    let h = cell_size(cfg, depth, k)?;
+    let nd = (depth / h).round() as usize;
+    let outer = outer_layers(cfg, h);
+    let side = if cfg.outside {
+        ((cfg.margin_m / h).ceil() as usize).max(2)
+    } else {
+        1
+    };
+    let half = (radius / h).ceil() as usize + side;
+    // 중심에 가장 가까운 칸 중심 (h/2, h/2)이 원 밖이면 막 면이 없다(`Air::new`의 판정과 같은 식).
+    let c = 0.5 * h;
+    let reaches = c * c + c * c < radius * radius;
+    if !reaches {
+        return Err(format!(
+            "드럼 반지름({radius} m)이 공기 칸({h} m)보다 작아 막과 닿는 공기 면이 없습니다"
+        ));
+    }
+    let pad = outer.len();
+    Ok(Grid {
+        h,
+        nd,
+        outer,
+        half,
+        nx: 2 * half,
+        ny: 2 * half,
+        nz: nd + 2 * pad,
+    })
+}
+
+impl Grid {
+    /// 공기 칸 수(넘침 없이 f64로 센다)
+    pub(crate) fn cells(&self) -> f64 {
+        self.nx as f64 * self.ny as f64 * self.nz as f64
+    }
+
+    pub(crate) fn mic(
+        &self,
+        cfg: &AirVolume,
+        at: [f64; 3],
+        depth: f64,
+    ) -> Result<MicWeights, String> {
+        mic_weights(
+            cfg,
+            (self.nx, self.ny, self.nz),
+            self.h,
+            self.outer.len(),
+            at,
+            depth,
+        )
+    }
+}
+
+/// 마이크 한 점의 칸 8개와 가중치
+pub(crate) type MicWeights = [(usize, f64); 8];
+
+/// 바깥 공기의 점 (x, y, 윗막 위 높이 z)의 압력을 칸 8개의 가중합으로 나타낸다(삼선형).
+/// 윗막 위나 아랫막 아래로 한 칸 이상 떨어진, 격자 안의 점만 받는다. `top`은 윗막 면의 z다.
+fn mic_weights(
+    cfg: &AirVolume,
+    (nx, ny, nz): (usize, usize, usize),
+    h: f64,
+    top: usize,
+    at: [f64; 3],
+    depth: f64,
+) -> Result<MicWeights, String> {
+    let plane = nx * ny;
+    let above = at[2] >= h;
+    let below = -at[2] - depth >= h;
+    let g = [
+        at[0] / h + nx as f64 / 2.0 - 0.5,
+        at[1] / h + ny as f64 / 2.0 - 0.5,
+        top as f64 - at[2] / h - 0.5,
+    ];
+    let inside = |q: f64, n: usize| q >= 0.0 && q + 1.0 < n as f64;
+    if !cfg.outside
+        || cfg.graded
+        || !(above || below)
+        || !(inside(g[0], nx) && inside(g[1], ny) && inside(g[2], nz))
+    {
+        return Err("마이크는 균등 격자의 바깥 공기 안, 막에서 한 칸 이상 떨어져야 합니다".into());
+    }
+    let mut out = [(0, 0.0); 8];
+    for (q, o) in out.iter_mut().enumerate() {
+        let mut cell = 0;
+        let mut weight = 1.0;
+        for (axis, stride) in [(0, 1), (1, nx), (2, plane)] {
+            let (i, f) = (g[axis].floor(), g[axis] - g[axis].floor());
+            let next = q >> axis & 1;
+            cell += (i as usize + next) * stride;
+            weight *= if next == 1 { f } else { 1.0 - f };
+        }
+        *o = (cell, weight);
+    }
+    Ok(out)
+}
+
+/// 점성 손실 σ [m]의 안정 조건(균등 격자에서만). σ = 0이면 검사하지 않는다.
+pub(crate) fn check_viscosity(cfg: &AirVolume, h: f64, k: f64, sigma: f64) -> Result<(), String> {
+    if sigma == 0.0 {
+        return Ok(());
+    }
+    let ck = SOUND_SPEED * k;
+    if !(sigma > 0.0 && 3.0 * ck * ck + 6.0 * ck * sigma <= h * h) || cfg.graded {
+        return Err("공기 점성이 격자의 안정 조건을 벗어났습니다".into());
+    }
+    Ok(())
+}
+
 /// 안정 조건을 위해 막 격자에 두는 여유(`tension_headroom`과 같은 뜻). 막에 붙는 공기 한 층의 강성을 감당한다.
 pub(crate) const HEAD_HEADROOM: f64 = 1.02;
 
@@ -123,6 +245,8 @@ pub(crate) struct Air {
     nx: usize,
     ny: usize,
     nz: usize,
+    /// 윗막 면의 z
+    top: usize,
     /// 가로 칸 크기와 층별 두께
     h: f64,
     dz: Vec<f64>,
@@ -332,17 +456,16 @@ impl Air {
         k: f64,
         keep_previous: bool,
     ) -> Result<Air, String> {
-        let h = cell_size(&cfg, g.depth, k)?;
-        let nd = (g.depth / h).round() as usize;
-        let outer = outer_layers(&cfg, h);
+        let Grid {
+            h,
+            nd,
+            outer,
+            half,
+            nx,
+            ny,
+            nz,
+        } = grid(&cfg, g.radius, g.depth, k)?;
         let pad = outer.len();
-        let side = if cfg.outside {
-            ((cfg.margin_m / h).ceil() as usize).max(2)
-        } else {
-            1
-        };
-        let half = (g.radius / h).ceil() as usize + side;
-        let (nx, ny, nz) = (2 * half, 2 * half, nd + 2 * pad);
         let (top, bottom) = (pad, pad + nd);
         let size = nx * ny * nz;
         let dz: Vec<f64> = outer
@@ -370,6 +493,9 @@ impl Air {
                     faces.push(j * nx + i);
                 }
             }
+        }
+        if faces.is_empty() {
+            return Err("막과 닿는 공기 면이 없습니다".into());
         }
         let inside = |c: usize| face_of[c] != usize::MAX;
         let mut blocked_x = vec![Vec::new(); nz];
@@ -472,6 +598,7 @@ impl Air {
             nx,
             ny,
             nz,
+            top,
             h,
             dz,
             k,
@@ -498,41 +625,16 @@ impl Air {
         })
     }
 
-    /// 바깥 공기의 점 (x, y, 윗막 위 높이 z)의 압력을 칸 8개의 가중합으로 나타낸다(삼선형).
-    /// 윗막 위나 아랫막 아래로 한 칸 이상 떨어진, 격자 안의 점만 받는다.
-    pub(crate) fn mic(&self, at: [f64; 3], depth: f64) -> Result<[(usize, f64); 8], String> {
-        let plane = self.nx * self.ny;
-        let top = self.batter.cells[0].1 / plane;
-        let above = at[2] >= self.h;
-        let below = -at[2] - depth >= self.h;
-        let g = [
-            at[0] / self.h + self.nx as f64 / 2.0 - 0.5,
-            at[1] / self.h + self.ny as f64 / 2.0 - 0.5,
-            top as f64 - at[2] / self.h - 0.5,
-        ];
-        let inside = |q: f64, n: usize| q >= 0.0 && q + 1.0 < n as f64;
-        if !self.cfg.outside
-            || self.cfg.graded
-            || !(above || below)
-            || !(inside(g[0], self.nx) && inside(g[1], self.ny) && inside(g[2], self.nz))
-        {
-            return Err(
-                "마이크는 균등 격자의 바깥 공기 안, 막에서 한 칸 이상 떨어져야 합니다".into(),
-            );
-        }
-        let mut out = [(0, 0.0); 8];
-        for (q, o) in out.iter_mut().enumerate() {
-            let mut cell = 0;
-            let mut weight = 1.0;
-            for (axis, stride) in [(0, 1), (1, self.nx), (2, plane)] {
-                let (i, f) = (g[axis].floor(), g[axis] - g[axis].floor());
-                let next = q >> axis & 1;
-                cell += (i as usize + next) * stride;
-                weight *= if next == 1 { f } else { 1.0 - f };
-            }
-            *o = (cell, weight);
-        }
-        Ok(out)
+    /// 바깥 공기의 점 (x, y, 윗막 위 높이 z)의 칸 8개와 가중치(`mic_weights`).
+    pub(crate) fn mic(&self, at: [f64; 3], depth: f64) -> Result<MicWeights, String> {
+        mic_weights(
+            &self.cfg,
+            (self.nx, self.ny, self.nz),
+            self.h,
+            self.top,
+            at,
+            depth,
+        )
     }
 
     pub(crate) fn pressure_at(&self, mic: &[(usize, f64); 8]) -> f64 {
@@ -548,11 +650,8 @@ impl Air {
         if sigma == 0.0 {
             return Ok(());
         }
+        check_viscosity(&self.cfg, self.h, self.k, sigma)?;
         let ck = SOUND_SPEED * self.k;
-        if !(sigma > 0.0 && 3.0 * ck * ck + 6.0 * ck * sigma <= self.h * self.h) || self.cfg.graded
-        {
-            return Err("공기 점성이 격자의 안정 조건을 벗어났습니다".into());
-        }
         self.beta = ck * sigma;
         self.loss = vec![0.0; self.p.len()];
         let (nx, ny) = (self.nx, self.ny);
@@ -778,7 +877,7 @@ impl Air {
     #[cfg(test)]
     fn add_baffle(&mut self) {
         let plane = self.nx * self.ny;
-        let z = self.batter.cells[0].1 / plane;
+        let z = self.top;
         for c in 0..plane {
             self.blocked_z[z].push(z * plane + c);
         }
@@ -1249,5 +1348,44 @@ mod tests {
             assert!((r - 1.0).abs() < 0.25, "{hz} Hz 저항 {r}");
             assert!((m - 1.0).abs() < 0.10, "{hz} Hz 질량 {m}");
         }
+    }
+
+    /// 작업 1-3: 반지름이 칸 대각선의 반보다 작으면 막 면이 없다. `grid`와 `Air::new`가 패닉 대신 Err를 낸다.
+    #[test]
+    fn drum_smaller_than_an_air_cell_is_rejected() {
+        let cfg = AirVolume {
+            inside: true,
+            outside: true,
+            margin_m: 0.12,
+            absorbing: true,
+            layers: Some(8),
+            graded: false,
+            wall_mass: true,
+        };
+        let (k, depth) = (1.0 / 96_000.0, 0.1397);
+        let h = depth / 8.0;
+        let e = grid(&cfg, 0.7 * h, depth, k).err().unwrap();
+        assert!(e.contains("공기 면이 없습니다"), "{e}");
+        let ok = grid(&cfg, 0.75 * h, depth, k).unwrap();
+        assert_eq!((ok.nx, ok.nz), (2 * (1 + 7), 8 + 2 * 7));
+        let nodes = [(0, 0.0, 0.0)];
+        let g = Geometry {
+            radius: 0.7 * h,
+            depth,
+            batter: (&nodes, 1.0e-6),
+            resonant: (&nodes, 1.0e-6),
+        };
+        assert!(Air::new(cfg, &g, k, false).is_err());
+        // 등록한 프리셋의 격자는 `Air::new`가 실제로 만드는 것과 같다.
+        let r = 0.5 * 0.3556;
+        let g = Geometry { radius: r, ..g };
+        let air = Air::new(cfg, &g, k, false).unwrap();
+        let dims = grid(&cfg, r, depth, k).unwrap();
+        assert_eq!(
+            (air.nx, air.ny, air.nz, air.top),
+            (dims.nx, dims.ny, dims.nz, 7)
+        );
+        assert_eq!(dims.cells(), air.p.len() as f64);
+        assert_eq!(dims.cells(), 28_512.0);
     }
 }

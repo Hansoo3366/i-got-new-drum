@@ -146,7 +146,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 117 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace          # 137 통과, 긴 시험 19건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 

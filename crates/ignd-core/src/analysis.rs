@@ -128,7 +128,11 @@ fn mode_peaks(x: &[f64], fs: f64) -> Vec<ModePeak> {
     let bin = fs / (2 * (p.len() - 1)) as f64;
     let db: Vec<f64> = p.iter().map(|v| 10.0 * log10(v.max(1e-300))).collect();
     let lo = (20.0 / bin).ceil() as usize;
-    let hi = ((20_000.0 / bin) as usize).min(p.len() - 2);
+    let hi = ((20_000.0 / bin) as usize).min(p.len().saturating_sub(2));
+    // 샘플레이트가 아주 낮으면 20 Hz–20 kHz 구간이 스펙트럼에 없다.
+    if lo > hi {
+        return Vec::new();
+    }
     let spread = (PEAK_MIN_SPACING_HZ / bin).ceil() as usize;
     let mut top = f64::NEG_INFINITY;
     for v in &db[lo..=hi] {
@@ -204,4 +208,23 @@ pub fn diagnose(x: &[f64], sample_rate_hz: u32) -> Result<Diagnosis, String> {
         f01_hz: f01,
         mode_peaks: peaks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 작업 1-3: 샘플레이트가 40 Hz보다 낮으면 20 Hz–20 kHz 구간이 스펙트럼에 없다(lo > hi). 패닉 없이 피크가 비어야 한다.
+    #[test]
+    fn very_low_sample_rate_does_not_panic() {
+        let x: Vec<f64> = (0..2000)
+            .map(|i| sin(0.3 * i as f64) * crate::math::exp(-(i as f64) / 500.0))
+            .collect();
+        for fs in [1, 10, 30, 39] {
+            let d = diagnose(&x, fs).unwrap();
+            assert!(d.mode_peaks.is_empty(), "{fs}");
+        }
+        assert!(diagnose(&x, 48_000).is_ok());
+        assert!(mode_peaks(&[1.0], 30.0).is_empty());
+    }
 }

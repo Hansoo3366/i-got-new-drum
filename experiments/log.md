@@ -1880,3 +1880,14 @@ Ducceschi 등 2023 <https://dael.euracoustics.org/confs/fa2023/data/articles/000
 - "중간에 이상한게 섞여있다": 위치를 찾으려고 프리셋 연타를 세 토막(0–0.85 s: 와이어 ON 세 타 / 0.85–1.55 s: 스트레이너 OFF로 가며 1.2 s에 한 타 / 1.55–2.5 s: 다시 ON으로 가며 1.95 s에 한 타)으로 나눠 번호를 붙인 `hybrid/roll_parts.wav`를 만든다. 토막을 나눈 것이지 다른 소리가 아니다.
 - 토막 청취(`roll_parts.wav`) 의견(원문): "아 와이어 뗀 톰 같은 소리라 이상하게 들렸네". → "중간에 이상한 것"은 예제에 일부러 넣은 **스트레이너 OFF 구간(1.2 s의 와이어 없는 타격)** 이다. 결함이 아니라 전환의 소리로 적는다.
   연구용 프리셋 연타에서 찾은 결함은 없다(한 사람, 한 번).
+
+## 코드 검토 반영 (2026-12-11, 다른 터미널의 요청 "작업 1·2", 2026-12-14 Stage 1로 마무리해 한 커밋)
+
+- **요청:** 검증된 버그·안전장치·성능 낭비만 고치고 회귀 시험을 붙인다. 기본 경로의 기존 유효 입력 출력과 물리 식은 바꾸지 않는다. 물리·구조 4항목(A–D)은 의견만(코드 수정 금지). 보고서: `target/t4_review_report.md`.
+- **고친 것:** (1) `click_guard`: 전환이 신호 끝을 넘으면 DC 구간이 비어 0/0 = NaN, `f64::max`가 NaN을 버려 DC 검사가 통과로 묵살되던 것 → 잴 수 없으면 실패. (2) CLI 프리셋 경로에 클릭 Guard 경고(기본 경로와 같은 함수). (3) 프리셋의 3차원 공기 칸·칸·스텝 예산(상한 4e6 칸, 2e11 칸·스텝, 내가 정한 수치 방어선), 반지름 < 공기 칸이면 막 면이 비어 `Air::mic`가 패닉하던 것 → Err, 타격 시각이 마지막 스텝 뒤면 거부, realistic 안에서도 렌더에서야 실패하던 공기 결합·격자·점성·마이크 검사를 명세 검사로 옮김(`check_air`를 렌더와 같이 씀), `Ring::at`·`axial_fir`의 지연 언더플로 → Err, `Membrane::new`의 half = 0(h = ∞) → Err, `mode_peaks`의 lo > hi(fs < 40 Hz) → 빈 결과. (4) 프리셋은 Dry 방사를 계산하지 않는 `perform_mics_only`로 풂, 스틱 목록을 스텝마다 할당하지 않음. (5) 주석("한 타만")과 시험 수(README 117 → 137, RESEARCH 무시 14 → 19).
+- **확인:** HEAD의 별도 작업 트리와 14개 출력(골든 ON/OFF/연타 × draft/production, 프리셋 단타·연타+전환, unhinged, G0, 진단 JSON, 관측점, 에너지, 3차원 공기 마이크)이 비트 단위로 같다. 기본 해시 `hash_expected.txt` 일치. `cargo test --release --workspace` 136 통과·19 무시·실패 0(HEAD 124·19, 새 시험 12; Stage 1 뒤 137은 아래). clippy 0, fmt 통과.
+- **바뀌는 동작(의도):** 끝을 넘는 전환의 manifest `switch_guard.passed`가 true → false가 된다(WAV는 같음). 마지막 스텝 뒤의 타격, 공기와 결합할 수 없는 프리셋은 렌더 대신 명세 검사에서 거부된다.
+- **정정(보고 전):** 처음 쓴 `axial_fir` 시험의 경계(1.4·c·dt를 거부할 것으로 적음)가 반 스텝 보정을 빠뜨린 내 계산 실수였다. 실제 규칙은 s ≤ c·dt/2 거부이고 코드는 그대로 두고 시험의 경계를 맞게 고쳤다(허용 오차를 넓힌 것이 아님).
+- 변이 시험은 이번에 하지 않았다. 남은 렌더 시점 검사(와이어가 격자에 안 들어감, 스틱 원판)는 Err로 끝나며 명세 검사로 옮기지 않았다.
+- **Stage 1 마무리(2026-12-14, 같은 요청의 후속):** (6) `click_guard`의 시작·끝 경계 대칭: DC 평균 구간을 `b.max(a + 1)`로 늘리던 것을 없애, 구간이 비면(a ≥ b) 시작 쪽도 None → 실패. 예전에는 0 s 전환의 앞 구간(0..0)을 한 샘플(0..1)로 읽어 통과할 수 있었다. 시험 `switch_at_the_very_start_is_not_passed_silently`(0 s는 실패·DC None, 0.005 s는 남은 앞 샘플로 잼). (7) 잴 수 없는 비를 `f64::INFINITY` 대신 `Option<f64>`로 명시(`ClickVerdict`, `SwitchGuard`의 `jump_ratio`·`dc_ratio`). serde_json이 Infinity를 암묵적으로 null로 쓰던 것(다시 f64로 읽으면 실패)이 None → null로 명시되고, 유한한 값은 Some(v) → 같은 숫자다(`skip_serializing_if` 안 씀). CLI 경고는 None을 "측정 불가"로 적는다. CLI 시험이 `dc_ratio` null, 경고 문구, `Option<f64>` 왕복을 단언.
+- **Stage 1 확인:** d0135b2의 별도 작업 트리로 빌드한 `ignd`와 지금 `ignd`로 골든 명세 6개와 `examples/` 5개를 렌더해 WAV·manifest·화면 출력 33개 파일이 바이트 단위로 같다(전환이 있는 manifest 7개 포함, 모두 종료 코드 0). `cargo test --release --workspace` 137 통과·19 무시·실패 0(작업 1 뒤 136에서 새 시험 1). `cargo clippy --workspace --all-targets -- -D warnings` 0, `cargo fmt --check` 통과.
