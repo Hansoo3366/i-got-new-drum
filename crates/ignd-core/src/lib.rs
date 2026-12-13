@@ -5,6 +5,7 @@ pub mod air;
 pub mod analysis;
 pub mod bessel;
 pub mod collision;
+pub mod compare;
 pub mod contact;
 pub mod guard;
 pub mod math;

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "frozen": false,
+  "note": "PRD 6.2절 계측 합격선의 스키마 초안(Stage 4A). G2 보정을 시작하기 전에 frozen을 true로 바꾸고 범위 판정의 백분위 수치를 참조 녹음에서 재어 채운다. 동결 뒤에 바꾸면 사유를 experiments/log.md에 남긴다. 읽는 코드: ignd_core::compare::G2Thresholds.",
+  "direction": [
+    {
+      "id": "dynamics",
+      "metrics": ["spectral_centroid_hz", "band_2k_10k_db"],
+      "order": ["약", "중", "강"],
+      "rule": "strictly_increasing",
+      "note": "강약에 따라 센트로이드와 와이어 에너지 비율이 모두 단조 증가(ignd_core::compare::judge_dynamics). 녹음에서 와이어 에너지 비율의 대리 지표는 2–10 kHz 비율(band_2k_10k_db)이다."
+    },
+    {
+      "id": "position",
+      "metrics": ["overtone_to_fundamental_db"],
+      "order": ["중앙", "중간", "가장자리"],
+      "rule": "strictly_increasing",
+      "note": "타격 위치에 따라 기본음 대비 고차 모드 에너지 비가 단조 증가(judge_position, overtone_to_fundamental_db)."
+    },
+    {
+      "id": "strainer",
+      "metrics": ["band_energy_2k_10k"],
+      "order": ["OFF", "ON"],
+      "rule": "on_greater_than_off",
+      "note": "스트레이너 ON의 2–10 kHz 에너지가 OFF보다 큼(judge_strainer, analysis::band_energy). 같은 타격 조건에서 비교한다."
+    }
+  ],
+  "range": {
+    "percentiles": [5.0, 95.0],
+    "reference": "reference-data/의 참조 녹음(DRSKit, AVL). 분포의 백분위 수치는 동결할 때 재어 채운다.",
+    "metrics": ["attack_rise_ms", "crest_factor", "envelope_roughness"],
+    "deferred_until_g4": ["body_mid_db", "band_2k_10k_db", "lf_drop_db", "hf_drop_db"]
+  },
+  "excluded": [
+    {
+      "metric": "initial_pitch_drop_hz",
+      "reason": "초기 피치 드롭(Δf)은 장력 변조 모델(PRD 5.1절 후속 모델)이 들어오기 전까지 기록만 하고 판정하지 않는다."
+    }
+  ]
+}

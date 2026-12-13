@@ -38,6 +38,22 @@ cargo build --release
 - 위 예제(2.5초, 타격 5번과 레버 전환)는 개발 머신(Apple Silicon)에서 39초 걸립니다.
 - `--unhinged`는 물성·치수 제한을 풉니다(수치 방어선은 그대로). 예: `examples/snare_unhinged.json`(지름 2 m, 와이어 100줄).
 
+### 진단과 비교 (`diagnose`, `compare`)
+
+```sh
+./target/release/ignd diagnose target/roll.wav
+./target/release/ignd compare target/roll.wav reference-data/drskit/2-Snare.wav --reference-channel 9
+```
+
+- 읽는 WAV: 16/24/32비트 정수 PCM, 32비트 float PCM. 채널이 여럿이면 `--channel <n>`(0부터)으로 고릅니다. `compare`에서 참조 쪽만 다르면 `--reference-channel <n>`을 씁니다.
+- `diagnose`는 JSON으로 다음을 냅니다.
+  - 기존 지표: 피크, 에너지, 어택 상승 시간, 센트로이드, f01, 모드 피크
+  - G2 지표(기획서 6.2절): `crest_factor`, `body_mid_db`, `band_2k_10k_db`, `lf_drop_db`, `hf_drop_db`, `q1_peak_ratio`, `envelope_roughness`
+  - G2 지표의 정의는 `experiments/tools/drum_metrics.py`·`strength.py`와 같고, 같은 파일에서 두 쪽 값이 1e-13 안에서 같습니다.
+  - G2 지표는 피크의 2%에 처음 닿는 곳부터 잽니다. 100 ms(Q1은 60 ms)보다 짧으면 `null`입니다.
+- `compare <target> <reference>`는 두 신호를 각자의 2% 온셋에서 잘라 공통 길이로 맞추고, RMS를 1로 맞춘 뒤 지표 차(target − reference)를 냅니다.
+- 계측 합격선의 스키마 초안: `tests/gates/g2_thresholds.json`(아직 동결 전).
+
 입력은 JSON 하나입니다.
 
 ```json
@@ -139,6 +155,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 | `examples/` | 입력 JSON 예제 |
 | `experiments/` | 연구 기록, 판정 도구(`tools/`), 검토 문서(`notes/`) |
 | `tests/golden` | 기준 출력 |
+| `tests/gates` | 게이트 합격선(`g2_thresholds.json`, 동결 전 초안) |
 | `i_got_new_drum_prd_v2_8.md` | 기획서 |
 
 `target/out/`(실험 출력과 청취 파일)과 `reference-data/`(참조 녹음)는 저장소에 넣지 않습니다.
@@ -146,7 +163,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 148 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace          # 162 통과, 긴 시험 19건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 

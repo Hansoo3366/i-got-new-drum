@@ -2036,3 +2036,38 @@ Ducceschi 등 2023 <https://dael.euracoustics.org/confs/fa2023/data/articles/000
 - 접촉점 하나의 최대 힘은 None에서 48 → 96 kHz에 −49 ~ −60%로 바뀐다. 접촉점이 막 격자 h만큼의 와이어를 대표하기 때문이다. Some에서는 −15 ~ −19%로 덜 바뀐다(접촉점 간격 h_w가 같음).
 - **해석(추측):** Some의 2–10k 차에는 세 가지가 섞여 있다. (1) 와이어 격자의 λ가 48 kHz에서 1(분산 없음), 96 kHz에서 0.5(분산 있음)로 다르다. (2) 막 격자 자체가 표본율에 따라 바뀐다. (3) A-1에서 본 접촉 민감도가 있다. 어느 몫이 큰지 이 실험은 가리지 않았다. 와이어 격자를 96 kHz 기준(λ = 1)으로 잡으면 draft에서 CFL을 넘으므로, λ를 두 표본율에서 같게 하려면 표본율마다 격자가 달라져야 하고 그러면 (나)를 잃는다.
 - **비용:** 접촉점은 None의 1220(48 kHz)/2420(96 kHz)에서 7720개가 된다. 렌더 시간은 0.1 s에 8.1–8.5 s / 13.4–14.1 s로, None의 0.4 / 2.1 s보다 약 20배 / 6배다. 기본값을 바꾸지 않는다.
+
+## Stage 4A: G2 기반 — diagnose 확장, compare, 계측 합격선 스키마
+
+- **지표 추가(`analysis::Diagnosis`).** 새 필드는 `Option<f64>`이고 `#[serde(default)]`라 예전 골든 JSON도 읽힙니다.
+  - `crest_factor`(0–100 ms 피크 ÷ RMS)
+  - `body_mid_db`, `band_2k_10k_db`
+  - `lf_drop_db`, `hf_drop_db`
+  - `q1_peak_ratio`
+  - `envelope_roughness`
+- **정의.** 2% 온셋, 창, FFT 길이 2¹⁷, 벽돌 대역 통과는 `drum_metrics.py`·`strength.py`와 같습니다.
+  - **교차 확인:** AVL 16비트 파일 하나에서 body_mid, lf_drop, hf_drop, Q1, 2–10k가 Python 값과 1e-13 안에서 같았습니다.
+  - **새로 정한 정의:** `crest_factor`의 창(0–100 ms)과 `envelope_roughness`는 이번에 정했습니다. 기존 도구에는 정의가 없었습니다.
+  - **거칠기:** 2–10 kHz 대역 신호의 |y|를 두 번 이동 평균합니다. 빠른 쪽은 0.2 ms, 느린 쪽은 5 ms이고, 둘 다 가운데 정렬입니다. 두 엔벨로프 차의 RMS를 느린 엔벨로프의 평균으로 나눕니다.
+  - **거칠기 시험:** 깊이 m의 AM 음에서 m/√2 ± 0.01입니다(m = 0, 0.25, 0.5).
+  - **짧은 신호:** 100 ms(Q1은 60 ms)보다 짧으면 None이고, JSON에는 null로 나갑니다. NaN/Inf는 나가지 않습니다.
+- **`compare.rs`.**
+  - 두 신호를 각자의 2% 온셋에서 자르고, 공통 길이(초)로 맞추고, RMS를 1로 맞춘 뒤 diagnose 차(target − reference)를 냅니다.
+  - 방향 판정 순수 함수: `judge_dynamics`, `judge_position`, `judge_strainer`, `strictly_increasing`
+  - `overtone_to_fundamental_db`: f01보다 5% 넘게 높은 모드 피크들의 파워 합 ÷ f01 피크 파워
+  - `G2Thresholds` 스키마와 그 검증
+- **CLI.**
+  - `ignd compare <a> <b> [--channel n] [--reference-channel n]`
+  - 공통 `read_wav`: 정수 16/24/32비트, float 32비트를 읽습니다.
+  - 여러 채널이면 `--channel`이 필요합니다. DRSKit은 13채널 float이고, 스네어는 위 9, 아래 8입니다.
+- **`tests/gates/g2_thresholds.json`.** 스키마 초안이며 `frozen: false`입니다.
+  - 방향 판정 3개
+  - 범위 판정: 5–95 백분위, attack_rise_ms·crest_factor·envelope_roughness. 대역 비율 4개는 G4 이후로 미룹니다.
+  - 제외: 초기 피치 드롭
+  - **아직 하지 않은 것:** 범위 판정의 백분위 수치는 동결할 때 참조 녹음에서 재어 채웁니다. 이번에는 재지 않았습니다.
+  - **대리 지표:** 녹음에서 "와이어 에너지 비율"은 `band_2k_10k_db`로 대신합니다. 동결 전에 다시 볼 결정입니다.
+- **확인.**
+  - 시험 162 통과, 무시 19, 실패 0 (148 → 162, 새 시험 14). clippy 0, fmt 통과.
+  - 렌더 출력: 비트 프로브의 소리·에너지 13줄이 같고, CLI 33개 파일이 바이트까지 같습니다.
+  - 프로브의 `diag` 줄은 기존 필드가 모두 같고 새 필드 7개만 붙었습니다.
+  - `tests/golden/*.metrics.json`은 바꾸지 않았습니다.

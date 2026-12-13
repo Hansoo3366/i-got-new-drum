@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav>";
+    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav> [--channel <n>]\n  ignd compare <target.wav> <reference.wav> [--channel <n>] [--reference-channel <n>]\n\nWAV: 16/24/32비트 정수 PCM, 32비트 float PCM. 여러 채널이면 --channel(0부터)로 고릅니다.";
 const PCM24_MAX: f64 = 8_388_607.0;
 
 fn main() -> ExitCode {
@@ -22,7 +22,11 @@ fn main() -> ExitCode {
         ["render", spec, "-o", out, "--unhinged"] => {
             cmd_render(Path::new(spec), Path::new(out), true)
         }
-        ["diagnose", wav] => cmd_diagnose(Path::new(wav)),
+        ["diagnose", wav, rest @ ..] => {
+            options(rest, &["--channel"]).and_then(|o| cmd_diagnose(Path::new(wav), o[0]))
+        }
+        ["compare", a, b, rest @ ..] => options(rest, &["--channel", "--reference-channel"])
+            .and_then(|o| cmd_compare(Path::new(a), Path::new(b), o[0], o[1].or(o[0]))),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -228,23 +232,98 @@ fn manifest_path(wav: &Path) -> PathBuf {
     wav.with_extension("manifest.json")
 }
 
-fn cmd_diagnose(path: &Path) -> Result<(), String> {
+/// `--이름 <n>` 쌍만 받는다. 순서는 `names`를 따른다.
+fn options(rest: &[&str], names: &[&str]) -> Result<Vec<Option<u16>>, String> {
+    let mut out = vec![None; names.len()];
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        let slot = names
+            .iter()
+            .position(|n| n == flag)
+            .ok_or_else(|| format!("알 수 없는 옵션 {flag}\n{USAGE}"))?;
+        let value = it
+            .next()
+            .ok_or_else(|| format!("{flag} 뒤에 채널 번호가 없습니다"))?;
+        out[slot] = Some(
+            value
+                .parse()
+                .map_err(|_| format!("{flag}: 채널 번호가 아닙니다: {value}"))?,
+        );
+    }
+    Ok(out)
+}
+
+/// WAV를 풀스케일 1.0의 f64로 읽는다. 정수 PCM(16/24/32비트)과 32비트 float PCM.
+/// 채널이 여럿이면 `channel`(0부터)이 있어야 한다.
+fn read_wav(path: &Path, channel: Option<u16>) -> Result<(Vec<f64>, u32), String> {
     let wav_err = |e: hound::Error| format!("{}: {e}", path.display());
     let mut reader = hound::WavReader::open(path).map_err(wav_err)?;
     let s = reader.spec();
-    if s.channels != 1 || s.sample_format != hound::SampleFormat::Int {
-        return Err("모노 정수 PCM WAV만 지원합니다".into());
-    }
-    let scale = ((1i64 << (s.bits_per_sample - 1)) - 1) as f64;
-    let samples = reader
-        .samples::<i32>()
-        .map(|v| v.map(|v| f64::from(v) / scale))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(wav_err)?;
-    let d = diagnose(&samples, s.sample_rate)?;
+    let ch = match (s.channels, channel) {
+        (1, None) => 0,
+        (n, Some(c)) if c < n => c,
+        (n, Some(c)) => {
+            return Err(format!(
+                "{}: 채널 {c}가 없습니다(채널 {n}개)",
+                path.display()
+            ))
+        }
+        (n, None) => {
+            return Err(format!(
+                "{}: 채널이 {n}개입니다. --channel <0..{}>로 고르세요",
+                path.display(),
+                n - 1
+            ))
+        }
+    };
+    let (ch, step) = (usize::from(ch), usize::from(s.channels));
+    let all: Vec<f64> = match (s.sample_format, s.bits_per_sample) {
+        (hound::SampleFormat::Int, bits @ (16 | 24 | 32)) => {
+            let scale = ((1i64 << (bits - 1)) - 1) as f64;
+            reader
+                .samples::<i32>()
+                .map(|v| v.map(|v| f64::from(v) / scale))
+                .collect::<Result<_, _>>()
+                .map_err(wav_err)?
+        }
+        (hound::SampleFormat::Float, 32) => reader
+            .samples::<f32>()
+            .map(|v| v.map(f64::from))
+            .collect::<Result<_, _>>()
+            .map_err(wav_err)?,
+        (f, b) => {
+            return Err(format!(
+                "{}: {b}비트 {f:?} WAV는 지원하지 않습니다(정수 16/24/32비트, float 32비트)",
+                path.display()
+            ))
+        }
+    };
+    Ok((
+        all.into_iter().skip(ch).step_by(step).collect(),
+        s.sample_rate,
+    ))
+}
+
+fn print_json<T: serde::Serialize>(v: &T) -> Result<(), String> {
     println!(
         "{}",
-        serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?
+        serde_json::to_string_pretty(v).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+fn cmd_diagnose(path: &Path, channel: Option<u16>) -> Result<(), String> {
+    let (samples, fs) = read_wav(path, channel)?;
+    print_json(&diagnose(&samples, fs)?)
+}
+
+fn cmd_compare(
+    target: &Path,
+    reference: &Path,
+    target_channel: Option<u16>,
+    reference_channel: Option<u16>,
+) -> Result<(), String> {
+    let (a, fa) = read_wav(target, target_channel)?;
+    let (b, fb) = read_wav(reference, reference_channel)?;
+    print_json(&ignd_core::compare::compare(&a, fa, &b, fb)?)
 }

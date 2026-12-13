@@ -286,3 +286,126 @@ fn preset_warns_when_a_switch_fails_the_click_guard() {
     let back: Option<f64> = serde_json::from_value(guard["dc_ratio"].clone()).unwrap();
     assert_eq!(back, None);
 }
+
+fn write_test_wav(path: &Path, spec: hound::WavSpec, x: &[f64]) {
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    for v in x {
+        for c in 0..spec.channels {
+            // 채널 1에만 신호, 나머지는 절반 크기
+            let v = if c == 1 || spec.channels == 1 {
+                *v
+            } else {
+                0.5 * v
+            };
+            match spec.sample_format {
+                hound::SampleFormat::Float => w.write_sample(v as f32).unwrap(),
+                hound::SampleFormat::Int => {
+                    let scale = ((1i64 << (spec.bits_per_sample - 1)) - 1) as f64;
+                    w.write_sample((v * scale).round() as i32).unwrap()
+                }
+            }
+        }
+    }
+    w.finalize().unwrap();
+}
+
+fn test_drum(fs: f64) -> Vec<f64> {
+    (0..(0.3 * fs) as usize)
+        .map(|i| {
+            let t = i as f64 / fs;
+            0.8 * (-t / 0.08).exp() * (2.0 * std::f64::consts::PI * 190.0 * t).sin()
+                + 0.1 * (-t / 0.02).exp() * (2.0 * std::f64::consts::PI * 5100.0 * t).sin()
+        })
+        .collect()
+}
+
+fn json_of(r: &Output) -> serde_json::Value {
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    serde_json::from_slice(&r.stdout).unwrap()
+}
+
+/// Stage 4A: diagnose와 compare는 16비트 정수(AVL)와 32비트 float(DRSKit, 여러 채널) WAV를 읽는다.
+#[test]
+fn diagnose_and_compare_read_16bit_and_float_wavs() {
+    let x = test_drum(44_100.0);
+    let spec = |channels, bits, fmt| hound::WavSpec {
+        channels,
+        sample_rate: 44_100,
+        bits_per_sample: bits,
+        sample_format: fmt,
+    };
+    let (i16p, f32p, f13p) = (temp("in16.wav"), temp("f32.wav"), temp("f32x3.wav"));
+    write_test_wav(&i16p, spec(1, 16, hound::SampleFormat::Int), &x);
+    write_test_wav(&f32p, spec(1, 32, hound::SampleFormat::Float), &x);
+    write_test_wav(&f13p, spec(3, 32, hound::SampleFormat::Float), &x);
+    let a = json_of(&ignd(&["diagnose", i16p.to_str().unwrap()]));
+    let b = json_of(&ignd(&["diagnose", f32p.to_str().unwrap()]));
+    for d in [&a, &b] {
+        assert_eq!(d["sample_rate_hz"], 44_100);
+        assert!(
+            (d["f01_hz"].as_f64().unwrap() - 190.0).abs() < 2.0,
+            "{}",
+            d["f01_hz"]
+        );
+        assert!(d["crest_factor"].as_f64().is_some() && d["envelope_roughness"].as_f64().is_some());
+    }
+    assert!((a["peak"].as_f64().unwrap() - b["peak"].as_f64().unwrap()).abs() < 1e-4);
+    // 여러 채널은 --channel이 필요하다
+    let r = ignd(&["diagnose", f13p.to_str().unwrap()]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("--channel"));
+    assert!(
+        !ignd(&["diagnose", f13p.to_str().unwrap(), "--channel", "3"])
+            .status
+            .success()
+    );
+    assert!(
+        !ignd(&["diagnose", f13p.to_str().unwrap(), "--chanel", "1"])
+            .status
+            .success()
+    );
+    let c = json_of(&ignd(&[
+        "diagnose",
+        f13p.to_str().unwrap(),
+        "--channel",
+        "1",
+    ]));
+    assert_eq!(c["peak"].as_f64(), b["peak"].as_f64());
+    // compare: 같은 신호(float 단일 채널 vs 여러 채널의 채널 1)는 차가 0, 16비트와는 양자화 수준
+    let same = json_of(&ignd(&[
+        "compare",
+        f32p.to_str().unwrap(),
+        f13p.to_str().unwrap(),
+        "--reference-channel",
+        "1",
+    ]));
+    assert_eq!(same["delta"]["spectral_centroid_hz"].as_f64(), Some(0.0));
+    assert_eq!(same["delta"]["hf_drop_db"].as_f64(), Some(0.0));
+    let near = json_of(&ignd(&[
+        "compare",
+        i16p.to_str().unwrap(),
+        f32p.to_str().unwrap(),
+    ]));
+    for k in [
+        "f01_hz",
+        "body_mid_db",
+        "lf_drop_db",
+        "band_2k_10k_db",
+        "crest_factor",
+        "q1_peak_ratio",
+    ] {
+        let v = near["delta"][k].as_f64().unwrap();
+        assert!(v.abs() < 0.01, "{k}: {v}");
+    }
+    // 채널 0(절반 크기)과 비교해도 RMS 정규화로 차가 거의 0
+    let scaled = json_of(&ignd(&[
+        "compare",
+        f13p.to_str().unwrap(),
+        f13p.to_str().unwrap(),
+        "--channel",
+        "0",
+        "--reference-channel",
+        "1",
+    ]));
+    assert!(scaled["delta"]["crest_factor"].as_f64().unwrap().abs() < 1e-6);
+}
