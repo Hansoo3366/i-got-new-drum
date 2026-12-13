@@ -322,6 +322,26 @@ fn research_single_strike_is_bit_identical_to_the_one_hit_solver() {
     }
 }
 
+/// Stage 2 (A-1): 공기 질량 보정이 B0를 막 질량에만 지운 뒤에도 프리셋 설정의 한 타 솔버 감쇠 에너지는 스텝마다 늘지 않는다.
+#[test]
+fn research_one_hit_energy_after_wall_mass_loss_fix() {
+    use ignd_core::snare::simulate;
+    for speed_m_s in [1.0, 10.0] {
+        let o = simulate(&Params {
+            speed_m_s,
+            record_energy: true,
+            ..research(0.02)
+        })
+        .unwrap();
+        assert!(!o.diverged);
+        assert!(
+            o.max_step_increase < 1e-11,
+            "{speed_m_s}: {}",
+            o.max_step_increase
+        );
+    }
+}
+
 /// 정리 5: 연타·겹친 팁·전환·레버 일이 있어도 공기와 점성을 더한 에너지 수지가 맞는다(F4와 같은 선).
 #[test]
 fn research_energy_balance_with_hits_and_switches() {

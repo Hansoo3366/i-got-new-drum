@@ -459,12 +459,17 @@ impl Membrane {
     }
 
     /// 격자를 그대로 두고 면밀도를 `extra` [kg/m²] 늘린다.
+    /// 면밀도에 `extra` [kg/m²]의 공기 질량을 더한다. 막 재질의 손실력(B0·B1 항)은 막 질량의 것이라
+    /// 그대로 두므로, 질량으로 나눈 계수(λ, B1 항, B0 항)가 모두 ratio로 나뉜다(cell·b0k 불변).
     pub(crate) fn add_mass(&mut self, extra: f64) {
         let ratio = 1.0 + extra * self.h * self.h / self.cell;
         self.cell *= ratio;
         self.lam /= ratio;
         self.dam /= ratio;
-        self.gain /= ratio;
+        self.b0k /= ratio;
+        let a = 1.0 / (1.0 + self.b0k);
+        self.gain = self.gain / ratio * (a / self.a);
+        self.a = a;
     }
 
     pub(crate) fn nodes(&self) -> usize {
@@ -1683,6 +1688,38 @@ mod tests {
             let got = -crate::math::log10(energy[1] / energy[0]) * std::f64::consts::LN_10;
             assert!((got / want - 1.0).abs() < 0.05, "{s0} {s1}: {got} {want}");
         }
+    }
+
+    /// Stage 2 (A-1): 공기 질량을 더해도 막 재질의 손실력은 그대로다. B0 감쇠율은 σ₀/ratio가 된다.
+    #[test]
+    fn add_mass_keeps_the_membrane_loss_force() {
+        let head = Head {
+            tension_n_per_m: 4108.2,
+            area_density_kg_m2: 0.106,
+        };
+        let (b0, b1) = (20.0, 5.0e-4 * 1.0e-6);
+        let mut m = Membrane::new(&head, 0.1778, K, true, 1.0).unwrap();
+        m.set_loss(b0, b1, K);
+        let (cell, b0k, lam, dam) = (m.cell, m.b0k, m.lam, m.dam);
+        let extra = 0.0105;
+        m.add_mass(extra);
+        let ratio = 1.0 + extra / 0.106;
+        assert!((m.cell / cell - ratio).abs() < 1e-12);
+        for (after, before) in [(m.b0k, b0k), (m.lam, lam), (m.dam, dam)] {
+            assert!((m.cell * after / (cell * before) - 1.0).abs() < 1e-12);
+        }
+        assert!((m.a - 1.0 / (1.0 + m.b0k)).abs() < 1e-15);
+        assert!((m.gain / (m.a * K * K / m.cell) - 1.0).abs() < 1e-12);
+        // 장력·B1이 없는 노드(λ = dam = 0)의 속도는 스텝마다 (1 − x)/(1 + x)배, x = σ₀k/ratio.
+        (m.lam, m.dam) = (0.0, 0.0);
+        let (q, d) = (m.half * m.n + m.half, 1.0e-6);
+        m.up[q] = 1.0 - d;
+        m.u[q] = 1.0;
+        m.predict();
+        let got = (m.un[q] - m.u[q]) / d;
+        let x = b0 * K / ratio;
+        assert!((got - (1.0 - x) / (1.0 + x)).abs() < 1e-9, "{got}");
+        assert!((got - crate::math::exp(-2.0 * x)).abs() < 1e-9, "{got}");
     }
 
     /// 손실을 바꾼 격자의 계수가 정의 γ = B0 + B1·ω²의 이산형과 같다.
