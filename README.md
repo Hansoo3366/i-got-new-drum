@@ -88,7 +88,7 @@ cargo build --release
 
 - `render.preset: "research_close_mic"`을 적으면 막 손실(문헌의 시뮬레이션 값), 안팎 3차원 공기(성긴 8층)와 점성, 가상 근접 마이크의 믹스(윗마이크 − 아랫마이크)로 렌더합니다. 악기의 물성은 바꾸지 않습니다(예제는 두 막 장력을 4108.2 N/m로 적었습니다).
 - **게이트 미통과, 연구용**이며 Dry가 아닙니다. manifest의 `preset`, `output.signal`, `approximations`에 그렇게 적힙니다. 0 dBFS = 1000 Pa입니다(기본은 200 Pa).
-- 연타와 스트레이너 전환도 받습니다(연주 엔진). production 품질, 예압 0이어야 합니다. 예: `examples/snare_research_roll.json`(2.5초, 약 72초).
+- 연타, 스트레이너 전환, 예압도 받습니다(연주 엔진). production 품질이어야 합니다. 예압을 주면 manifest에 닫힌 공동의 한계(레버 전환 때 정적 압력)가 적힙니다. 예: `examples/snare_research_roll.json`(2.5초, 약 72초).
 - 프리셋을 적지 않으면 기본 경로이고 출력은 이전과 바이트 단위로 같습니다.
 
 ## 연구용 구성 듣기
