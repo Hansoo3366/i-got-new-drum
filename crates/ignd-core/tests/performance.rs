@@ -26,16 +26,21 @@ fn run(p: &Params, s: &Performance) -> Output {
 /// F5: 타격 하나짜리 연주는 기존 단타 시뮬레이션과 비트 단위로 같다.
 #[test]
 fn a_single_strike_is_bit_identical_to_the_one_hit_solver() {
-    for strainer_on in [true, false] {
+    // 예압(Stage 2 B부터 두 솔버가 같은 와이어 좌표를 씀)도 비트 단위로 같다.
+    for (strainer_on, wire_preload_m) in [(true, 0.0), (false, 0.0), (true, 2.0e-4)] {
         let p = Params {
             seconds: 0.03,
             strainer_on,
+            wire_preload_m,
             ..Params::default()
         };
         let a = simulate(&p).unwrap();
         let b = run(&p, &score(vec![hit(0.0, [0.0, 0.3], 5.0)], vec![]));
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert!(bits(&a.pressure) == bits(&b.pressure), "ON={strainer_on}");
+        assert!(
+            bits(&a.pressure) == bits(&b.pressure),
+            "ON={strainer_on} preload={wire_preload_m}"
+        );
         assert_eq!(a.wire_contacts, b.wire_contacts);
     }
 }
@@ -370,17 +375,97 @@ fn research_energy_balance_with_hits_and_switches() {
     }
 }
 
-/// 연주 엔진이 받지 않는 것: 3차원 공기와 예압·간격 편차, 그리고 다른 실험 옵션
+/// Stage 2 (B) 안전 시험 (a): 예압 + 3차원 공기의 단타는 한 타 솔버와 비트 단위로 같다.
+#[test]
+fn research_preload_single_strike_is_bit_identical_to_the_one_hit_solver() {
+    use ignd_core::performance::perform_with_mics;
+    use ignd_core::snare::simulate_with_mics;
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for (speed_m_s, wire_preload_m) in [(1.0, 1.0e-4), (10.0, 5.0e-4)] {
+        let p = Params {
+            speed_m_s,
+            wire_preload_m,
+            ..research(0.02)
+        };
+        let a = simulate_with_mics(&p, &MICS).unwrap();
+        let b = perform_with_mics(
+            &p,
+            &score(vec![hit(0.0, [0.0, 0.3], speed_m_s)], vec![]),
+            &MICS,
+        )
+        .unwrap();
+        assert!(!b.diverged && a.wire_contacts > 0);
+        assert!(bits(&a.pressure) == bits(&b.pressure), "{speed_m_s} dry");
+        assert!(bits(&a.mics[0]) == bits(&b.mics[0]), "{speed_m_s} mic 0");
+        assert!(bits(&a.mics[1]) == bits(&b.mics[1]), "{speed_m_s} mic 1");
+        assert!(
+            bits(&a.wire_force) == bits(&b.wire_force),
+            "{speed_m_s} wires"
+        );
+    }
+}
+
+/// (b): 예압 + 3차원 공기에서 연타·겹친 팁·레버 전환(풀기·다시 걸기)의 에너지 수지(F4와 같은 선).
+#[test]
+fn research_preload_energy_balance_with_hits_and_switches() {
+    let (_, s) = f4_scenario();
+    for damping in [false, true] {
+        let mut p = Params {
+            damping,
+            record_energy: true,
+            wire_preload_m: 2.0e-4,
+            ..research(0.14)
+        };
+        if !damping {
+            p.air_viscosity_m = 0.0;
+            if let Some(a) = &mut p.air_volume {
+                a.absorbing = false;
+            }
+        }
+        let o = ignd_core::performance::perform(&p, &s).unwrap();
+        assert!(!o.diverged);
+        assert!(o.lever_work_j.abs() > 0.0);
+        if damping {
+            assert!(o.max_step_increase < 1e-11, "{}", o.max_step_increase);
+        } else {
+            assert!(o.energy_drift < 1e-9, "{}", o.energy_drift);
+        }
+    }
+}
+
+/// (c): 타격이 없으면 예압만으로는 3차원 공기의 마이크에 소리가 나지 않는다(정적 평형에서 시작).
+#[test]
+fn research_preload_alone_is_silent() {
+    use ignd_core::performance::perform_with_mics;
+    for wire_preload_m in [1.0e-4, 5.0e-4] {
+        let p = Params {
+            wire_preload_m,
+            ..research(0.05)
+        };
+        let o = perform_with_mics(&p, &score(vec![], vec![]), &MICS).unwrap();
+        assert!(!o.diverged);
+        for m in &o.mics {
+            let peak = m.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            assert!(peak <= 0.1, "{wire_preload_m}: {peak}");
+        }
+    }
+}
+
+/// 연주 엔진이 받지 않는 것: 3차원 공기와 줄별 간격 편차, 그리고 다른 실험 옵션(예압은 Stage 2 B부터 받음)
 #[test]
 fn performance_still_rejects_the_other_options() {
     let s = score(vec![hit(0.0, [0.0, 0.3], 5.0)], vec![]);
     let r = research(0.005);
     assert!(ignd_core::performance::perform(&r, &s).is_ok());
-    for bad in [
-        Params {
+    assert!(ignd_core::performance::perform(
+        &Params {
             wire_preload_m: 1.0e-4,
             ..r
         },
+        &s
+    )
+    .is_ok());
+    for bad in [
         Params {
             wire_gap_spread_m: 1.0e-5,
             ..r

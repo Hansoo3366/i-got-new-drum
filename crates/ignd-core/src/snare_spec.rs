@@ -105,7 +105,7 @@ pub struct RenderSettings {
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
     /// 막 손실 문헌의 시뮬레이션 값, 안팎 3차원 공기(성긴 8층)와 점성, 가상 근접 마이크의 믹스.
-    /// 연주 엔진으로 풀어 연타와 스트레이너 전환을 받는다(예압은 0만).
+    /// 연주 엔진으로 풀어 연타, 스트레이너 전환, 예압을 받는다.
     ResearchCloseMic,
 }
 
@@ -299,13 +299,10 @@ impl SnareSpec {
         Ok(())
     }
 
-    /// 연구용 프리셋이 받는 범위: 연주 엔진의 3차원 공기는 예압을 받지 않는다(정적 이완에 공기가 없음).
+    /// 연구용 프리셋이 받는 범위: production 품질. 예압은 받는다(Stage 2 B, 한계는 `preset_approximations`).
     fn check_preset(&self) -> Result<(), String> {
         if self.render.quality != Quality::Production {
             return Err("연구용 프리셋은 production 품질에서만 씁니다".into());
-        }
-        if self.instrument.strainer.preload_m != 0.0 {
-            return Err("연구용 프리셋은 예압 0에서만 씁니다(정적 이완에 공기가 없음)".into());
         }
         Ok(())
     }
@@ -401,6 +398,12 @@ pub fn preset_approximations(spec: &SnareSpec) -> Vec<String> {
         "공기: 쉘은 두께 0의 강체(계단 근사), 통기구 없음, 바깥 경계는 구면파 임피던스, 점성 손실은 문헌의 시뮬레이션 값".into(),
         "막 손실: 문헌의 시뮬레이션 값(저자들이 마일러로 가정한 값, 측정값이 아님). 막의 다른 손실과 쉘·림의 소리 없음".into(),
     ];
+    if spec.instrument.strainer.preload_m != 0.0 {
+        out.push(
+            "예압: 정적 평형(공기 압력 0, 통기구가 있는 드럼이 평형에 이른 상태)에서 시작함. 예압 상태에서 레버를 전환하면 막이 되돌아가며 바뀐 부피가 통기구 없는 닫힌 3차원 공동에 정적 압력으로 쌓임(실제 드럼은 통기구로 빠짐)"
+                .into(),
+        );
+    }
     out.extend(approximations(spec).into_iter().filter(|a| {
         !(a.starts_with("방사:")
             || a.starts_with("공기:")

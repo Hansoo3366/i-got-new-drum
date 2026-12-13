@@ -222,9 +222,10 @@ mod tests {
         assert_eq!(crate::snare_spec::Preset::FULL_SCALE_PA, 1000.0);
     }
 
-    /// 연주 엔진으로 풀므로 연타, 전환, 어느 타격점이든 받는다. draft, 예압, 모르는 이름은 거부한다.
+    /// 연주 엔진으로 풀므로 연타, 전환, 어느 타격점이든 받는다. 예압도 받는다(Stage 2 B).
+    /// draft와 모르는 이름은 거부한다.
     #[test]
-    fn preset_takes_rolls_and_switches_but_not_preload() {
+    fn preset_takes_rolls_switches_and_preload() {
         let strike = |t: f64, x: f64| {
             serde_json::json!({ "time_s": t, "type": "strike",
                 "position_normalized": [x, 0.3], "speed_m_s": 5.0 })
@@ -245,12 +246,17 @@ mod tests {
             v["performance"][0]["position_normalized"] = serde_json::json!([-0.2, -0.3]);
         });
         assert!(off.is_ok());
+        let pressed = preset(|v| v["instrument"]["strainer"]["preload_m"] = 1.0e-4.into()).unwrap();
+        let notes = crate::snare_spec::preset_approximations(&pressed);
+        assert!(notes.iter().any(|t| t.starts_with("예압:")));
+        assert!(
+            !crate::snare_spec::preset_approximations(&preset(|_| {}).unwrap())
+                .iter()
+                .any(|t| t.starts_with("예압:"))
+        );
         type Edit = fn(&mut serde_json::Value);
-        let bad: [(&str, Edit); 3] = [
+        let bad: [(&str, Edit); 2] = [
             ("draft", |v| v["render"]["quality"] = "draft".into()),
-            ("preload", |v| {
-                v["instrument"]["strainer"]["preload_m"] = 1.0e-4.into()
-            }),
             ("unknown", |v| v["render"]["preset"] = "loud".into()),
         ];
         for (name, f) in bad {

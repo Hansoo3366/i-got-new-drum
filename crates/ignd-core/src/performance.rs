@@ -177,10 +177,10 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
                 .into(),
         );
     }
-    if p.air_volume.is_some() && (p.wire_preload_m != 0.0 || p.wire_gap_spread_m != 0.0) {
-        return Err(
-            "3차원 공기에서는 예압과 간격 편차를 받지 않습니다(정적 이완에 공기가 없음)".into(),
-        );
+    // 예압은 받는다: 정적 평형에서는 막 속도가 0이라 공기 압력도 0이고(한 타 솔버와 같은 시작), 통기구가 있는
+    // 드럼이 평형에 이른 상태와 같다. 줄별 간격 편차는 아직 검증하지 않아 받지 않는다.
+    if p.air_volume.is_some() && p.wire_gap_spread_m != 0.0 {
+        return Err("3차원 공기에서는 줄별 간격 편차를 받지 않습니다".into());
     }
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
@@ -235,13 +235,15 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
     let gw = k * k / wcell / (1.0 + wb);
     let law_w = Law(w.stiffness_line * h);
     let law_s = Law(p.contact_stiffness);
-    // 줄 t의 끝 위치(절대): -(예압) + 떨어진 거리
-    let end = |t: usize, g: f64| LEVER_DROP_M * (1.0 - g) - preload[t];
+    // 와이어 변위는 한 타 솔버와 같이 예압 자리(절대 위치 −예압)에서 잰다. 접촉 간격은 막 − 와이어 + 예압.
+    // 같은 좌표라야 단타가 한 타 솔버와 비트 단위로 같다(절대 좌표는 반올림이 달라 예압에서 어긋났다).
+    // 줄 t의 끝 위치: 레버가 떨어뜨린 거리
+    let end = |g: f64| LEVER_DROP_M * (1.0 - g);
     let g0 = lever.at(0.0);
     let mut wp = vec![0.0; stride * strands];
     for t in 0..strands {
         for c in 0..stride {
-            wp[t * stride + c] = end(t, g0);
+            wp[t * stride + c] = end(g0);
         }
     }
     let mut ww = wp.clone();
@@ -256,6 +258,7 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
             &mut ww,
             &mut wx,
             &wlam,
+            &preload,
             p.fs,
             k,
             wcell,
@@ -282,7 +285,8 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
             }
             for c in 1..=wn {
                 let node = row_of(t) * n + col_of(c - 1);
-                static_energy += law_w.potential(resonant.u[node] - ww[t * stride + c]);
+                static_energy +=
+                    law_w.potential(resonant.u[node] - ww[t * stride + c] + preload[t]);
             }
         }
         resonant.un.fill(0.0);
@@ -366,7 +370,7 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
         let g_next = lever.at((step + 1) as f64 * k);
         for (t, lam) in wlam.iter().enumerate() {
             let r = t * stride;
-            let edge = end(t, g_next);
+            let edge = end(g_next);
             for i in r + 1..=r + wn {
                 let lw = ww[i - 1] + ww[i + 1] - 2.0 * ww[i];
                 wx[i] = (2.0 * ww[i] - (1.0 - wb) * wp[i] + lam * lw) / (1.0 + wb);
@@ -440,14 +444,14 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
         out.strike_force.push(force_total);
         // 와이어(아랫막): 노드마다 독립인 스칼라 식
         let mut wire_total = 0.0;
-        for t in 0..strands {
+        for (t, &gap) in preload.iter().enumerate() {
             let r = t * stride;
             let row = row_of(t) * n;
             for c in 1..=wn {
                 let i = r + c;
                 let node = row + col_of(c - 1);
-                let e = resonant.up[node] - wp[i];
-                let s = resonant.un[node] - wx[i] - e;
+                let e = resonant.up[node] - wp[i] + gap;
+                let s = resonant.un[node] - wx[i] + gap - e;
                 let f = law_w.solve(e, s, resonant.gain + gw);
                 if f != 0.0 {
                     resonant.un[node] -= resonant.gain * f;
@@ -486,8 +490,8 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
                     e += wcell * 0.5 * v * v;
                     let node = row_of(t) * n + col_of(c - 1);
                     e += 0.5
-                        * (law_w.potential(resonant.un[node] - wx[i])
-                            + law_w.potential(resonant.u[node] - ww[i]));
+                        * (law_w.potential(resonant.un[node] - wx[i] + preload[t])
+                            + law_w.potential(resonant.u[node] - ww[i] + preload[t]));
                 }
             }
             for &i in &live {
@@ -569,6 +573,7 @@ fn relax(
     ww: &mut Vec<f64>,
     wx: &mut Vec<f64>,
     wlam: &[f64],
+    preload: &[f64],
     fs: f64,
     k: f64,
     wcell: f64,
@@ -606,8 +611,8 @@ fn relax(
             for c in 1..=wn {
                 let i = r + c;
                 let node = row_of(t) * n + col_of(c - 1);
-                let e = resonant.up[node] - wp[i];
-                let s = resonant.un[node] - wx[i] - e;
+                let e = resonant.up[node] - wp[i] + preload[t];
+                let s = resonant.un[node] - wx[i] + preload[t] - e;
                 let f = law_w.solve(e, s, gmr + gwr);
                 resonant.un[node] -= gmr * f;
                 wx[i] += gwr * f;
