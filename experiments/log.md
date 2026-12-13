@@ -1891,3 +1891,10 @@ Ducceschi 등 2023 <https://dael.euracoustics.org/confs/fa2023/data/articles/000
 - 변이 시험은 이번에 하지 않았다. 남은 렌더 시점 검사(와이어가 격자에 안 들어감, 스틱 원판)는 Err로 끝나며 명세 검사로 옮기지 않았다.
 - **Stage 1 마무리(2026-12-14, 같은 요청의 후속):** (6) `click_guard`의 시작·끝 경계 대칭: DC 평균 구간을 `b.max(a + 1)`로 늘리던 것을 없애, 구간이 비면(a ≥ b) 시작 쪽도 None → 실패. 예전에는 0 s 전환의 앞 구간(0..0)을 한 샘플(0..1)로 읽어 통과할 수 있었다. 시험 `switch_at_the_very_start_is_not_passed_silently`(0 s는 실패·DC None, 0.005 s는 남은 앞 샘플로 잼). (7) 잴 수 없는 비를 `f64::INFINITY` 대신 `Option<f64>`로 명시(`ClickVerdict`, `SwitchGuard`의 `jump_ratio`·`dc_ratio`). serde_json이 Infinity를 암묵적으로 null로 쓰던 것(다시 f64로 읽으면 실패)이 None → null로 명시되고, 유한한 값은 Some(v) → 같은 숫자다(`skip_serializing_if` 안 씀). CLI 경고는 None을 "측정 불가"로 적는다. CLI 시험이 `dc_ratio` null, 경고 문구, `Option<f64>` 왕복을 단언.
 - **Stage 1 확인:** d0135b2의 별도 작업 트리로 빌드한 `ignd`와 지금 `ignd`로 골든 명세 6개와 `examples/` 5개를 렌더해 WAV·manifest·화면 출력 33개 파일이 바이트 단위로 같다(전환이 있는 manifest 7개 포함, 모두 종료 코드 0). `cargo test --release --workspace` 137 통과·19 무시·실패 0(작업 1 뒤 136에서 새 시험 1). `cargo clippy --workspace --all-targets -- -D warnings` 0, `cargo fmt --check` 통과.
+
+## Stage 2 (C): Hunt–Crossley 접촉 손실의 음수 힘 (2026-12-14, 다른 터미널의 요청 "Stage 2")
+
+- **문제:** 와이어 실험 물성의 접촉 손실(χ ≠ 0, `WireExtra.contact_loss_s_m`)에서 f = F(s) + c·s, c = χ·F(e₀)/2k다. 빨리 떨어질 때(이탈 속도가 1/χ를 넘거나 한 스텝만 닿을 때) c·s가 F보다 커져 f < 0, 곧 와이어가 막을 **당긴다**. 접촉력은 밀기만 한다.
+- **고침:** `f = max(0, F(s) + c·s)`. 자른 경우 f = 0, s = s_free다. φ(f) = f − F(s_free − g f) − c(s_free − g f)가 f에 대해 증가하므로 φ(f*) = 0인 f* < 0이면 φ(0) > 0, 곧 F(s_free) + c·s_free < 0이라 f = 0이 상보 조건의 유일한 해다. 손실 일은 (f − F)·s에서 f = 0, s ≤ 0, F ≥ 0이라 −F·s ≥ 0으로 그대로 수동이다.
+- **시험(먼저 실패를 봄):** `wire_contact_loss_never_pulls`(χ = 1, 15 m/s, 0.03 s, 감쇠): 고치기 전 가장 작은 줄 접촉력 **−0.49 N**로 실패, 고친 뒤 모든 줄·스텝 ≥ 0, 감쇠 에너지 스텝 증가 < 1e-11. 기존 `wire_extra_energy_is_conserved_full`(0.12 s, 1/5/15/30 m/s)도 통과.
+- **영향:** χ는 실험 옵션에서만 쓰인다(기본값 0, 프리셋 0). 기본 경로·프리셋 비트 프로브 14개 출력이 a2328d7과 같다. 예전 되살아남 실험(`g1_revival`, χ = 0.1·1)의 수치는 고치기 전 코드의 값이다(다시 재지 않음).

@@ -117,7 +117,7 @@
 
 ## 다시 하는 법
 
-- 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(137 통과, 무시 19건은 `-- --ignored`).
+- 도구 체인 `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`을 PATH 앞에. 시험: `cargo test --release --workspace`(138 통과, 무시 19건은 `-- --ignored`).
 - 실험 실행: `cargo run --release -p ignd-cli --example <이름>`, 이름은 g1_snare, g1_offaxis, g1_stick_wire, g1_contact, g1_checks, g1_tension,
   g1_split, g1_forced, g1_wire_init, g1_finish, g1_revival, g1_air, g1_cheap_air(인자 없음 / `c` / `listen`), g1_stage2, g1_stage3, g1_stage4, g1_stage5(23분), g1_stage6(14분), g1_stage7(stage7_tune.py가 부름), g1_stage8(12분), g1_ablate(빼기 시험), g1_stage9(7분), g1_layers(4분). 결과는 `target/out/`(git 밖).
 - 판정 도구: `python3 -I experiments/tools/<이름>.py`(attack_metrics, split_checks, forced_report, wire_init_report, revival_report, air_report,

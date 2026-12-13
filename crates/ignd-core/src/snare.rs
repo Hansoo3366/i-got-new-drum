@@ -1366,11 +1366,13 @@ fn run(
                 let f = if chi == 0.0 {
                     law_w.solve(e, s, g)
                 } else {
-                    // f = F(s) + c·s, c = χK[e₀]^1.5/2k (현재 관통 e₀). s = s_free - g·f 를 F만 남겨 푼다.
+                    // f = max(0, F(s) + c·s), c = χK[e₀]^1.5/2k (현재 관통 e₀). s = s_free - g·f 를 F만 남겨 푼다.
+                    // 빨리 떨어질 때 F + c·s < 0이면 접촉력은 당기지 않고 0이다(s = s_free). f ↦ f - F - c·s가
+                    // 증가 함수라 자른 해도 하나뿐이고, 손실 일 (f - F)·s ≥ 0도 그대로다.
                     let c = chi * law_w.force(resonant.u[node] - ww[i] + gap[i]) / (2.0 * k);
                     let d = 1.0 / (1.0 + g * c);
                     let cons = law_w.solve(e, s * d, g * d);
-                    cons + c * (s * d - g * d * cons)
+                    (cons + c * (s * d - g * d * cons)).max(0.0)
                 };
                 strand_total += f;
                 if f != 0.0 {

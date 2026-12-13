@@ -385,6 +385,30 @@ fn wire_extra_rejects_preload_and_unstable_grid() {
     assert!(simulate(&stiff).is_err());
 }
 
+/// Stage 2 (C): Hunt–Crossley 손실 f = F(s) + χ·F·s/2k는 이탈 속도가 크면 음수(당기는 힘)가 된다.
+/// 접촉력은 밀기만 하므로 f = max(0, ·)로 자르고, 그래도 손실 에너지는 스텝마다 늘지 않는다.
+#[test]
+fn wire_contact_loss_never_pulls() {
+    let p = Params {
+        seconds: 0.03,
+        speed_m_s: 15.0,
+        record_energy: true,
+        record_wires: true,
+        ..extra_wires(true)
+    };
+    let o = simulate(&p).unwrap();
+    assert!(!o.diverged);
+    assert!(o.wire_contacts > 0);
+    let low = o.strand_force.iter().fold(f64::INFINITY, |m, v| m.min(*v));
+    assert!(low >= 0.0, "가장 작은 줄 접촉력 {low}");
+    assert!(o.wire_force.iter().all(|f| *f >= 0.0));
+    assert!(
+        o.max_step_increase < MAX_STEP_INCREASE,
+        "{}",
+        o.max_step_increase
+    );
+}
+
 fn check_air(inside: bool, outside: bool, seconds: f64, speeds: &[f64]) {
     check_air_grid(inside, outside, None, seconds, speeds);
 }
