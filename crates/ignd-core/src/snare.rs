@@ -219,6 +219,9 @@ pub struct Params {
     pub wire_preload_m: f64,
     /// 줄별 간격 편차의 크기 [m]. 줄 t의 예압은 preload + spread·ξ_t.
     pub wire_gap_spread_m: f64,
+    /// 줄 간격 [m]. None(기본)이면 아랫막 격자의 한 행에 한 줄(간격 = 격자 h, 표본율에 따라 바뀜).
+    /// Some이면 줄을 물리 좌표에 놓고 와이어 격자를 따로 잡아 쌍선형 보간으로 막과 잇는다(실험용, 예압 0만).
+    pub wire_pitch_m: Option<f64>,
     /// 줄별 장력 편차의 크기(비율).
     pub wire_tension_spread: f64,
     /// 줄 가운데가 아랫막에서 떨어진 거리 [m] (포물선 간격 −sag·4ξ(1−ξ), 끝은 0). 실험용, 기본 0.
@@ -274,6 +277,7 @@ impl Default for Params {
             tension_headroom: 1.0,
             wire_preload_m: 0.0,
             wire_gap_spread_m: 0.0,
+            wire_pitch_m: None,
             wire_tension_spread: 0.0,
             wire_sag_m: 0.0,
             wire_ends_on_head: false,
@@ -1209,7 +1213,7 @@ fn run(
             p.record_wires.then_some(&mut out.strand_force),
             &mut out.wire_contacts,
             &mut out.peak_wire_force,
-        );
+        )?;
 
         if let Some(a) = &mut volume_air {
             a.advance((&batter.u, &batter.un), (&resonant.u, &resonant.un));

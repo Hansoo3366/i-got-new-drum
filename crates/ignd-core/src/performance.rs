@@ -379,7 +379,7 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
             None,
             &mut out.wire_contacts,
             &mut out.peak_wire_force,
-        );
+        )?;
         if let Some(a) = &mut volume_air {
             a.advance((&batter.u, &batter.un), (&resonant.u, &resonant.un));
             for (m, o) in mic_cells.iter().zip(&mut out.mics) {

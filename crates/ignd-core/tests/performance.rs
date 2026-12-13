@@ -375,6 +375,48 @@ fn research_energy_balance_with_hits_and_switches() {
     }
 }
 
+/// Stage 3B (다): 물리 간격 와이어의 단타는 한 타 솔버와 비트 단위로 같다.
+#[test]
+fn pitched_wires_single_strike_is_bit_identical_to_the_one_hit_solver() {
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for pitch in [0.0035, 0.001] {
+        let p = Params {
+            seconds: 0.01,
+            wire_pitch_m: Some(pitch),
+            ..Params::default()
+        };
+        let a = simulate(&p).unwrap();
+        let b = run(&p, &score(vec![hit(0.0, [0.0, 0.3], 5.0)], vec![]));
+        assert!(a.wire_contacts > 0);
+        assert!(bits(&a.pressure) == bits(&b.pressure), "{pitch}");
+        assert!(bits(&a.wire_force) == bits(&b.wire_force), "{pitch}");
+        assert_eq!(a.wire_contacts, b.wire_contacts);
+    }
+}
+
+/// (가) 연주 엔진: 물리 간격 + 연타·레버 전환의 에너지 수지(F4 장면, 끝이 움직임)
+#[test]
+fn pitched_wires_energy_balance_with_hits_and_switches() {
+    let (base, s) = f4_scenario();
+    for damping in [false, true] {
+        let p = Params {
+            seconds: 0.12,
+            damping,
+            record_energy: true,
+            wire_preload_m: 0.0,
+            wire_pitch_m: Some(0.0035),
+            ..base
+        };
+        let o = ignd_core::performance::perform(&p, &s).unwrap();
+        assert!(!o.diverged && o.lever_work_j.abs() > 0.0);
+        if damping {
+            assert!(o.max_step_increase < 1e-11, "{}", o.max_step_increase);
+        } else {
+            assert!(o.energy_drift < 1e-9, "{}", o.energy_drift);
+        }
+    }
+}
+
 /// Stage 2 (B) 안전 시험 (a): 예압 + 3차원 공기의 단타는 한 타 솔버와 비트 단위로 같다.
 #[test]
 fn research_preload_single_strike_is_bit_identical_to_the_one_hit_solver() {

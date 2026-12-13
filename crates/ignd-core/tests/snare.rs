@@ -409,6 +409,25 @@ fn wire_contact_loss_never_pulls() {
     );
 }
 
+/// Stage 3B (가): 물리 간격 와이어(쌍선형 결합, 같은 막 노드를 나누는 점은 가우스–자이델)의 에너지.
+/// 1 mm 간격은 여러 줄이 같은 막 칸을 나눈다(교차 유연도).
+#[test]
+fn pitched_wire_energy_is_conserved_short() {
+    for pitch in [0.0035, 0.001] {
+        for fs in [48_000.0, 96_000.0] {
+            check_energy_of(
+                Params {
+                    fs,
+                    wire_pitch_m: Some(pitch),
+                    ..Params::default()
+                },
+                0.006,
+                &[5.0],
+            );
+        }
+    }
+}
+
 fn check_air(inside: bool, outside: bool, seconds: f64, speeds: &[f64]) {
     check_air_grid(inside, outside, None, seconds, speeds);
 }
