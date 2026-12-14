@@ -1,11 +1,11 @@
 :root {
-  --bg: #f4f2ee;
+  --bg: #eceff2;
   --panel: #ffffff;
   --ink: #1f1d1a;
-  --muted: #6b665e;
-  --line: #d9d4cb;
+  --muted: #5f6670;
+  --line: #d3d8de;
   --accent: #b4441f;
-  --head: #e9e2d4;
+  --head: #e3e7eb;
   color-scheme: light;
 }
 
@@ -121,7 +121,7 @@ textarea {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 8px;
-  background: #fbfaf8;
+  background: #f7f8fa;
   color: var(--ink);
 }
 
