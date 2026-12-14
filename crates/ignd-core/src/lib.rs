@@ -8,6 +8,7 @@ pub mod collision;
 pub mod compare;
 pub mod contact;
 pub mod guard;
+pub mod hill_climb;
 pub mod math;
 pub mod membrane;
 pub mod performance;

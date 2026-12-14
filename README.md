@@ -22,7 +22,8 @@
 | G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 클릭 Guard는 첫 설계가 실패해 다시 등록한 기준으로 통과. 와이어의 마찰은 없음. 소리는 연구 중 |
 | G1.5 | 로컬 패드(`ignd serve`) | 초경량 판 구현됨(클릭 패드, 키 연주, 프리뷰 캐시, 진단 표시). 게이트 판정은 아직 |
 | G2 | 보정, A/B 비교기 | 계측 합격선 동결(2026-12-14), 데이터 3분할(봉인 holdout 15). 0라운드: 기본 경로·프리셋 모두 불합격. 1라운드(윗막 장력 변조): 불합격, 롤백. 2라운드(와이어 자중 처짐): 불합격, 롤백 |
-| G3 이후 | 공간·마이크, 풀 킷 | 시작 전 |
+| G3 | AI 튜닝 루프, 8러그 장력 | 8러그 비균일 장력장(`lug_tensions_n_per_m`), `ignd hill-climb`(Guard 1·2·5 자동 기각), `AGENTS.md`. 게이트 판정은 아직 |
+| G4 이후 | 공간·마이크, 풀 킷 | 시작 전 |
 
 전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
 
@@ -55,6 +56,16 @@ cargo build --release
   - G2 지표는 피크의 2%에 처음 닿는 곳부터 잽니다. 100 ms(Q1은 60 ms)보다 짧으면 `null`입니다.
 - `compare <target> <reference>`는 두 신호를 각자의 2% 온셋에서 잘라 공통 길이로 맞추고, RMS를 1로 맞춘 뒤 지표 차(target − reference)를 냅니다.
 - 계측 합격선: `tests/gates/g2_thresholds.json`(동결됨). 범위 판정의 [p05, p95]는 `tests/gates/g2_split.json`의 보정셋 35파일에서 잰 값입니다.
+
+### 자동 튜닝 (`hill-climb`)
+
+```sh
+./target/release/ignd hill-climb target.json base.spec.json -o tuned.spec.json
+```
+
+- 목표 지표 JSON(`diagnose` 지표 → 목표값)을 향해 허용된 악기 물성만 결정론적으로 탐색합니다. 허용 물성은 장력, 러그, 헤드 면밀도, 와이어 장력입니다.
+- Guard 1(발산·NaN·클리핑), 2(전환 클릭·DC), 5(물성 범위)를 어긴 후보는 기각하고 직전 명세로 되돌립니다.
+- 채택·기각 로그는 `tuned.spec.hill-climb.json`에 남습니다. 형식과 규칙은 `AGENTS.md`에 있습니다.
 
 ### 로컬 패드 (`serve`)
 

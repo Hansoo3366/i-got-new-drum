@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use ignd_core::analysis::diagnose;
+use ignd_core::hill_climb;
 use ignd_core::render::{approximations, render, SolverConfig, FULL_SCALE_PA};
 use ignd_core::snare_render::{render_snare, SnareRendered};
 use ignd_core::snare_spec::{self, Preset, SnareSpec};
@@ -13,7 +14,7 @@ use std::process::ExitCode;
 mod serve;
 
 const USAGE: &str =
-    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav> [--channel <n>]\n  ignd compare <target.wav> <reference.wav> [--channel <n>] [--reference-channel <n>]\n  ignd serve [--port <port>]   (127.0.0.1만, 기본 7878, 0이면 빈 포트)\n\nWAV: 16/24/32비트 정수 PCM, 32비트 float PCM. 여러 채널이면 --channel(0부터)로 고릅니다.";
+    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav> [--channel <n>]\n  ignd compare <target.wav> <reference.wav> [--channel <n>] [--reference-channel <n>]\n  ignd hill-climb <target.json> <base.spec.json> -o <out.spec.json> [--unhinged]\n  ignd serve [--port <port>]   (127.0.0.1만, 기본 7878, 0이면 빈 포트)\n\nWAV: 16/24/32비트 정수 PCM, 32비트 float PCM. 여러 채널이면 --channel(0부터)로 고릅니다.";
 const PCM24_MAX: f64 = 8_388_607.0;
 
 fn main() -> ExitCode {
@@ -29,6 +30,12 @@ fn main() -> ExitCode {
         }
         ["compare", a, b, rest @ ..] => options(rest, &["--channel", "--reference-channel"])
             .and_then(|o| cmd_compare(Path::new(a), Path::new(b), o[0], o[1].or(o[0]))),
+        ["hill-climb", target, base, "-o", out] => {
+            cmd_hill_climb(Path::new(target), Path::new(base), Path::new(out), false)
+        }
+        ["hill-climb", target, base, "-o", out, "--unhinged"] => {
+            cmd_hill_climb(Path::new(target), Path::new(base), Path::new(out), true)
+        }
         ["serve", rest @ ..] => serve_port(rest).and_then(serve::run),
         _ => Err(USAGE.into()),
     };
@@ -237,6 +244,45 @@ fn set_mono_channel_mask(bytes: &mut [u8]) -> Result<(), String> {
 }
 
 /// out.wav → out.manifest.json
+/// 목표 지표를 향해 허용 파라미터를 결정론적으로 탐색한다(기획서 6.4). Guard 1·2·5를 어긴 후보는 기각하고
+/// 직전 채택 명세로 되돌린다. 최종 명세는 `out`, 채택/기각 로그는 `out`의 `.hill-climb.json`에 쓴다.
+fn cmd_hill_climb(target: &Path, base: &Path, out: &Path, unhinged: bool) -> Result<(), String> {
+    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let t: hill_climb::Target =
+        serde_json::from_str(&read(target)?).map_err(|e| format!("목표 파싱 실패: {e}"))?;
+    let base_text = read(base)?;
+    if instrument_type(&base_text)? != "membrane.snare" {
+        return Err("hill-climb은 membrane.snare 명세만 지원합니다".into());
+    }
+    let r = hill_climb::hill_climb(&base_text, &t, unhinged)?;
+    println!("기준 loss {:.6e} {:?}", r.initial.loss, r.initial.metrics);
+    for s in &r.steps {
+        let what = match (&s.verdict[..], s.guard, &s.reason) {
+            ("채택", ..) => format!("채택 loss {:.6e}", s.best_loss),
+            (_, Some(g), Some(why)) => format!("기각(Guard {g}: {why}), 롤백"),
+            (_, None, Some(why)) => format!("기각({why}), 롤백"),
+            _ => format!(
+                "개선 없음 loss {:.6e} ≥ {:.6e}",
+                s.loss.unwrap_or(f64::NAN),
+                s.best_loss
+            ),
+        };
+        println!(
+            "#{} {} {} → {} (보폭 {}): {what}",
+            s.round, s.param, s.from, s.to, s.step
+        );
+    }
+    println!(
+        "최종 loss {:.6e} {:?}, 채택 {}회, Guard 기각 {}회",
+        r.last.loss, r.last.metrics, r.accepted, r.rejected_by_guard
+    );
+    let text = serde_json::to_string_pretty(&r.spec).map_err(|e| e.to_string())? + "\n";
+    std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+    let log = out.with_extension("hill-climb.json");
+    let text = serde_json::to_string_pretty(&r).map_err(|e| e.to_string())? + "\n";
+    std::fs::write(&log, text).map_err(|e| format!("{}: {e}", log.display()))
+}
+
 fn manifest_path(wav: &Path) -> PathBuf {
     wav.with_extension("manifest.json")
 }
