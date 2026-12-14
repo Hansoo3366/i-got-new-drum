@@ -354,3 +354,40 @@ fn serve_room_presets_and_mic_tracks() {
     assert_eq!(status, 200);
     assert!(r["recording"].is_null());
 }
+
+/// 방향 전환 P1(b): 오래 걸리는 프리셋 렌더 A가 도는 중에 렌더 B가 오면, A의 솔버가 바로 끊겨 409가 되고
+/// B가 곧 시작한다. 기준(등록): B를 보낸 뒤 A 응답까지 ≤ 1 s, B 응답까지 ≤ 5 s.
+#[test]
+fn serve_cancels_a_long_render_when_a_new_one_arrives() {
+    let srv = Server::start();
+    let mut long: serde_json::Value = serde_json::from_str(ignd_cli_default_spec()).unwrap();
+    long["render"]["preset"] = "research_close_mic".into();
+    long["render"]["quality"] = "production".into();
+    let (long, short) = (long.to_string(), ignd_cli_default_spec().to_string());
+    let (a, b) = std::thread::scope(|s| {
+        let srv = &srv;
+        let a = s.spawn(|| {
+            let r = srv.post_json("/api/render", &long);
+            (r.0, std::time::Instant::now())
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let sent = std::time::Instant::now();
+        let b = s.spawn(move || {
+            let r = srv.post_json("/api/render", &short);
+            (r.0, sent.elapsed())
+        });
+        let (a_status, a_done) = a.join().unwrap();
+        let (b_status, b_time) = b.join().unwrap();
+        ((a_status, a_done.duration_since(sent)), (b_status, b_time))
+    });
+    println!(
+        "방향 전환 P1(b): A {} 응답까지 {:.0} ms, B {} 응답까지 {:.0} ms",
+        a.0,
+        a.1.as_secs_f64() * 1e3,
+        b.0,
+        b.1.as_secs_f64() * 1e3
+    );
+    assert_eq!((a.0, b.0), (409, 200));
+    assert!(a.1 <= Duration::from_secs(1), "{:?}", a.1);
+    assert!(b.1 <= Duration::from_secs(5), "{:?}", b.1);
+}

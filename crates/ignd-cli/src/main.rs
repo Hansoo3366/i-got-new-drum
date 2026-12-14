@@ -123,6 +123,7 @@ fn write_recording(
             "id": id,
             "file": name(&path),
             "pattern": m.pattern,
+            "invert_polarity": m.invert_polarity,
             "position_m": m.position_m,
             "direction": m.direction,
             "peak_pa": peak(x),

@@ -59,7 +59,7 @@
       <p class="heat-info" id="roomInfo"></p>
       <label class="toggle"><input type="checkbox" id="roomPaths"> 선택한 마이크로 가는 1차 벽 반사 경로(윗막 음원, 바닥·천장 제외)</label>
       <table class="mics" id="micTable" aria-label="마이크">
-        <thead><tr><th>마이크</th><th>지향성</th><th>높이 [m]</th><th>믹스 [dB]</th></tr></thead>
+        <thead><tr><th>마이크</th><th>지향성</th><th>높이 [m]</th><th>믹스 [dB]</th><th title="위상 반전">Ø</th></tr></thead>
         <tbody></tbody>
       </table>
       <p class="heat-info">스네어와 마이크를 끌어 옮깁니다. top·bottom 마이크는 스네어를 따라가고, 마이크 축은 끌 때마다 막 중심(bottom은 아랫막)을 겨눕니다. 지향성 곡선은 수평으로 들어오는 소리의 이득이고, 점선은 극성이 반대인 쪽입니다.</p>
@@ -81,7 +81,8 @@
       <input type="range" id="resonant" min="1500" max="6000" step="10">
     </label>
     <label class="toggle"><input type="checkbox" id="strainer"> 스트레이너 ON</label>
-    <label class="toggle"><input type="checkbox" id="preset"> 연구용 프리셋 (research_close_mic, production, 한 타 약 12초)</label>
+    <label class="toggle"><input type="checkbox" id="literature"> 막 손실: 문헌 값 (head_damping: literature, 끄면 기존 추정값)</label>
+    <label class="toggle"><input type="checkbox" id="preset"> 연구용 프리셋 (research_close_mic, production, 한 타 약 15–20초. 렌더 중 경과 시간이 상태 줄에 보이고, 새로 치면 이전 렌더는 바로 끊깁니다)</label>
     <label class="toggle"><input type="checkbox" id="unhinged"> --unhinged (물성·치수 제한 해제)</label>
     <fieldset>
       <legend>패드 클릭 세기</legend>

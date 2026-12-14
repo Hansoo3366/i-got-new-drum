@@ -8,7 +8,7 @@ const g = pad.getContext("2d");
 
 let spec = null;          // 지금 악기 설정(SnareSpec)
 let audio = null;         // AudioContext는 첫 사용자 입력에서 만든다
-let cache = null;         // { center: { soft, mid, hard }, edge: {...} } → AudioBuffer
+let cache = null;         // { center: { soft, mid, hard }, edge: {...} } → { dry, mix, tracks }(AudioBuffer)
 let renderCtl = null;     // 패드 렌더 AbortController
 let previewCtl = null;    // 프리뷰 AbortController
 let previewTimer = 0;
@@ -113,7 +113,12 @@ async function renderHit(position, speed) {
   const s = structuredClone(spec);
   s.performance = [{ time_s: 0.0, type: "strike", position_normalized: position, speed_m_s: speed }];
   lastHit = position; drawPad();
-  setStatus(`렌더 중… r/R ${Math.hypot(...position).toFixed(2)}, ${speed} m/s`);
+  const what = `r/R ${Math.hypot(...position).toFixed(2)}, ${speed} m/s${s.render.preset ? ", 연구용 프리셋(한 타 약 15–20 s)" : ""}`;
+  const t0 = performance.now();
+  const ctl = renderCtl;
+  const tick = () => { if (renderCtl === ctl) setStatus(`렌더 중… ${((performance.now() - t0) / 1000).toFixed(1)} s 경과 (${what})`); };
+  tick();
+  const timer = setInterval(tick, 100);
   try {
     const res = await fetch("/api/render", {
       method: "POST",
@@ -130,6 +135,8 @@ async function renderHit(position, speed) {
     showDiagnosis(body);
   } catch (e) {
     if (e.name !== "AbortError") setStatus(String(e), true);
+  } finally {
+    clearInterval(timer);
   }
 }
 
@@ -207,7 +214,7 @@ async function refreshPreview() {
     const errors = [];
     for (const hit of body.hits) {
       if (hit.error) { errors.push(`${hit.position}/${hit.strength}: ${hit.error}`); continue; }
-      next[hit.position][hit.strength] = await decode(hit.wav_base64);
+      next[hit.position][hit.strength] = await decodeTake(hit);
     }
     cache = next;
     $("preview").textContent = `프리뷰 캐시: 6타 ${(body.elapsed_ms / 1000).toFixed(2)} s (스레드 ${body.workers}개). ${body.notice}` +
@@ -468,11 +475,12 @@ window.addEventListener("keydown", (ev) => {
   const pos = binding.action === "center" || binding.action === "edge" ? binding.action : null;
   if (pos) {
     const strength = keyStrength();
-    const buffer = cache && cache[pos][strength];
+    const take = cache && cache[pos][strength];
     lastHit = POSITIONS[pos]; drawPad();
-    if (buffer) {
+    if (take) {
+      const [heard, buffer] = pickFrom(take);
       play(buffer);
-      setStatus(`프리뷰 ${pos === "center" ? "중앙" : "가장자리"} ${strength === "soft" ? "약" : strength === "hard" ? "강" : "중"}`);
+      setStatus(`프리뷰 ${pos === "center" ? "중앙" : "가장자리"} ${strength === "soft" ? "약" : strength === "hard" ? "강" : "중"}, 듣기: ${heard}`);
     } else {
       renderHit(POSITIONS[pos], SPEEDS[strength]);
     }
@@ -669,7 +677,8 @@ let selectedMic = 0;
 let drag = null;          // { kind: "snare" } | { kind: "mic", index }
 let roomGeom = null;      // { scale, ox, oy }
 let lastTake = null;      // 마지막 패드 렌더: { dry, mix, tracks: { id: AudioBuffer }, recording }
-let listen = "dry";       // "dry" | "mix" | 마이크 id
+let listen = "dry";       // 지금 듣는 트랙: "dry" | "mix" | 마이크 id
+let listenWant = "dry";   // 사용자가 고른 트랙(방을 잠시 꺼도 기억했다가 되살린다)
 const MIC_MARGIN = 0.05;  // 마이크를 벽에서 띄우는 거리 [m](서버 검사 0.01보다 넉넉히)
 const PATTERNS = { omni: "무지향(omni)", cardioid: "카디오이드", figure8: "8자(figure8)" };
 
@@ -718,10 +727,10 @@ function defaultRoom() {
     room: { preset: "recording_studio", dimensions_m: dims },
     microphones: [
       { id: "top", position_m: [tx, ty, round3(c[2] + 0.06)], direction: [0, 0, -1], pattern: "cardioid" },
-      { id: "bottom", position_m: [bx, by, round3(c[2] - D - 0.06)], direction: [0, 0, 1], pattern: "cardioid" },
+      { id: "bottom", position_m: [bx, by, round3(c[2] - D - 0.06)], direction: [0, 0, 1], pattern: "cardioid", invert_polarity: true },
       { id: "room", position_m: [round3(c[0] + 2.0), round3(c[1] + 1.3), 1.6], direction: [-1, 0, 0], pattern: "omni" },
     ],
-    mix: { top: 0, bottom: -6, room: -3 },
+    mix: { top: 0, bottom: -3, room: -6 },
     position_m: c,
   };
 }
@@ -981,7 +990,14 @@ function syncMicTable() {
       if (!Object.keys(spec.mix).length) delete spec.mix;
       db.blur(); roomChanged(); syncTrackPick();
     });
-    const cells = [name, pat, z, db].map((el) => {
+    const inv = document.createElement("input");
+    inv.type = "checkbox"; inv.name = `invert-${mic.id}`; inv.checked = Boolean(mic.invert_polarity);
+    inv.setAttribute("aria-label", `${mic.id} 위상 반전`);
+    inv.addEventListener("change", () => {
+      if (inv.checked) mic.invert_polarity = true; else delete mic.invert_polarity;
+      selectedMic = i; roomChanged();
+    });
+    const cells = [name, pat, z, db, inv].map((el) => {
       if (el.tagName === "TD") return el;
       const td = document.createElement("td"); td.append(el); return td;
     });
@@ -1003,25 +1019,29 @@ function trackChoices() {
 function syncTrackPick() {
   const box = $("trackPick");
   const choices = trackChoices();
-  if (!choices.some(([v]) => v === listen)) listen = "dry";
+  listen = choices.some(([v]) => v === listenWant) ? listenWant : "dry";
   const legend = document.createElement("legend");
   legend.textContent = "듣기 (패드 렌더와 다시 듣기)";
   const labels = choices.map(([v, text]) => {
     const label = document.createElement("label");
     const r = document.createElement("input");
     r.type = "radio"; r.name = "track"; r.value = v; r.checked = v === listen;
-    r.addEventListener("change", () => { listen = v; replay(); });
+    r.addEventListener("change", () => { listen = listenWant = v; replay(); });
     label.append(r, " ", text);
     return label;
   });
   box.replaceChildren(legend, ...labels);
 }
 
+// 듣기 선택(listen)에 맞는 [이름, AudioBuffer]. 없으면 Dry.
+function pickFrom(take) {
+  if (listen === "mix" && take.mix) return ["mix", take.mix];
+  if (take.tracks[listen]) return [listen, take.tracks[listen]];
+  return ["dry", take.dry];
+}
+
 function pickTrack() {
-  if (!lastTake) return null;
-  if (listen === "mix" && lastTake.mix) return ["mix", lastTake.mix];
-  if (lastTake.tracks[listen]) return [listen, lastTake.tracks[listen]];
-  return ["dry", lastTake.dry];
+  return lastTake ? pickFrom(lastTake) : null;
 }
 
 function replay() {
@@ -1031,7 +1051,8 @@ function replay() {
   setStatus(`듣기: ${t[0]}${t[0] !== listen ? ` (${listen} 트랙이 마지막 렌더에 없어 Dry)` : ""}`);
 }
 
-async function keepTake(body) {
+// 렌더 응답(또는 프리뷰 한 타)의 Dry·믹스·마이크 트랙을 디코드한다.
+async function decodeTake(body) {
   const rec = body.recording;
   const ids = rec ? rec.tracks.map((t) => t.id) : [];
   const buffers = await Promise.all([
@@ -1041,7 +1062,11 @@ async function keepTake(body) {
   ]);
   const tracks = {};
   ids.forEach((id, i) => { tracks[id] = buffers[2 + i]; });
-  lastTake = { dry: buffers[0], mix: buffers[1], tracks, recording: rec };
+  return { dry: buffers[0], mix: buffers[1], tracks, recording: rec };
+}
+
+async function keepTake(body) {
+  lastTake = await decodeTake(body);
   if (spec.room) $("roomInfo").textContent = roomSummary();
   return pickTrack();
 }
@@ -1098,8 +1123,11 @@ $("roomOn").addEventListener("change", () => {
   if ($("roomOn").checked) { $("preset").checked = false; roomOn(); } else roomOff();
   applyControls();
 });
+// 프리셋은 방·마이크와 함께 쓸 수 없다: 켜면 방을 보관해 두고, 끄면 되살린다.
+let roomByPreset = false;
 $("preset").addEventListener("change", () => {
-  if ($("preset").checked && spec.room) roomOff();
+  if ($("preset").checked && spec.room) { roomOff(); roomByPreset = true; }
+  else if (!$("preset").checked && roomByPreset) { roomOn(); roomByPreset = false; }
 });
 $("roomPaths").addEventListener("change", drawRoom);
 $("replay").addEventListener("click", () => { ctx(); replay(); });
@@ -1124,6 +1152,9 @@ function syncControls() {
   $("resonantOut").textContent = i.resonant.tension_n_per_m;
   $("strainer").checked = i.strainer.engaged;
   $("preset").checked = Boolean(spec.render.preset);
+  // 프리셋은 이미 문헌 막 손실을 쓴다
+  $("literature").checked = Boolean(spec.render.preset) || spec.instrument.head_damping === "literature";
+  $("literature").disabled = Boolean(spec.render.preset);
   $("unhinged").checked = spec.mode === "unhinged";
   $("specText").value = JSON.stringify(spec, null, 2);
   syncLugs();
@@ -1139,6 +1170,8 @@ function applyControls() {
   i.strainer.engaged = $("strainer").checked;
   // 스트레이너는 처음부터 이 상태(전환 이벤트는 패드에서 쓰지 않음)
   spec.performance = spec.performance.filter((e) => e.type === "strike");
+  if ($("preset").checked || !$("literature").checked) delete i.head_damping;
+  else i.head_damping = "literature";
   if ($("preset").checked) {
     spec.render.preset = "research_close_mic";
     spec.render.quality = "production";
@@ -1166,7 +1199,7 @@ for (const id of ["batter", "resonant"]) {
     applyControls();
   });
 }
-for (const id of ["strainer", "preset", "unhinged"]) {
+for (const id of ["strainer", "preset", "unhinged", "literature"]) {
   $(id).addEventListener("change", applyControls);
 }
 
@@ -1197,6 +1230,7 @@ async function init() {
   try {
     await loadRoomPresets();
     spec = await (await fetch("/api/default")).json();
+    if (spec.mix) listen = listenWant = "mix";
     syncControls();
     setStatus("패드를 클릭하거나 F/J/G/H를 누르세요");
     refreshPreview();

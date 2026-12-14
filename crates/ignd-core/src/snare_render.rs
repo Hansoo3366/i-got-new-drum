@@ -1,10 +1,10 @@
 //! 스네어 명세 → Dry 음압(48 kHz).
 use crate::guard::click_guard;
-use crate::performance::perform_mics_only;
-use crate::performance::{perform, LEVER_TIME_S};
+use crate::performance::{perform_cancellable, CANCELLED, LEVER_TIME_S};
 use crate::resample::decimate_by_two;
 use crate::snare_spec::{Quality, SnareSpec};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 앞선 타격이 있는 전환의 클릭 검사. 잴 수 없는 비는 None이고 manifest에 null로 적힌다
 /// (유한한 값은 f64와 같은 숫자로 적힌다).
@@ -51,10 +51,18 @@ pub struct Recording {
 
 /// 연구용 프리셋의 96 kHz 믹스(윗마이크 − 아랫마이크)와 통계. 연타와 전환은 연주 엔진이 푼다.
 pub fn preset_mix(spec: &SnareSpec) -> Result<(Vec<f64>, SnareStats), String> {
+    preset_mix_cancellable(spec, None)
+}
+
+fn preset_mix_cancellable(
+    spec: &SnareSpec,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<f64>, SnareStats), String> {
     let (Some(preset), Some(p)) = (spec.render.preset, spec.preset_params()) else {
         return Err("프리셋이 없는 명세입니다".into());
     };
-    let o = perform_mics_only(&p, &spec.score(), &preset.mics(p.radius_m, p.depth_m))?;
+    let mics = preset.mics(p.radius_m, p.depth_m);
+    let o = perform_cancellable(&p, &spec.score(), &mics, false, cancel)?;
     if o.diverged || o.mics.iter().flatten().any(|v| !v.is_finite()) {
         return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
     }
@@ -77,14 +85,25 @@ pub fn preset_mix(spec: &SnareSpec) -> Result<(Vec<f64>, SnareStats), String> {
 }
 
 pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
+    render_snare_cancellable(spec, None)
+}
+
+/// `render_snare`에 중간 취소를 더한 것. `cancel`이 켜지면 `Err(CANCELLED)`. None이면 비트까지 같다.
+pub fn render_snare_cancellable(
+    spec: &SnareSpec,
+    cancel: Option<&AtomicBool>,
+) -> Result<SnareRendered, String> {
     let mut recording = None;
     let (pressure, mut stats) = if spec.render.preset.is_some() {
-        let (mix, stats) = preset_mix(spec)?;
+        let (mix, stats) = preset_mix_cancellable(spec, cancel)?;
         (decimate_by_two(&mix), stats)
     } else {
-        let o = perform(&spec.params(), &spec.score())?;
+        let o = perform_cancellable(&spec.params(), &spec.score(), &[], true, cancel)?;
         if o.diverged || o.pressure.iter().any(|v| !v.is_finite()) {
             return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(CANCELLED.into());
         }
         if spec.room.is_some() {
             recording = Some(record(spec, &o)?);

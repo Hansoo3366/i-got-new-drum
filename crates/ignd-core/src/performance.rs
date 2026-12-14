@@ -5,6 +5,7 @@ use crate::contact::TIP_CONTACT_RADIUS_M;
 use crate::math::{cos, PI};
 use crate::snare::{air_stiffness, setup_air, setup_heads, Heads, Membrane, Output, Params};
 use crate::wires::{TensionForm, WireSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// OFF에서 와이어가 막에서 떨어지는 거리 [m]
 pub const LEVER_DROP_M: f64 = 0.01;
@@ -142,8 +143,32 @@ impl Lever {
     }
 }
 
+/// 솔버 중간 취소를 확인하는 간격 [스텝]. 프리셋(96 kHz, 3차원 공기) 한 스텝이 약 0.3 ms라 32스텝이면
+/// 약 10 ms 안에 끊긴다. 확인은 Relaxed load 하나라 결과에 영향이 없다.
+pub const CANCEL_CHECK_STEPS: usize = 32;
+/// 취소된 솔버가 돌려주는 오류
+pub const CANCELLED: &str = "취소됨";
+
+/// `cancel`이 켜졌는지(`step`이 확인 간격일 때만 본다)
+#[inline]
+pub(crate) fn cancelled(cancel: Option<&AtomicBool>, step: usize) -> bool {
+    step.is_multiple_of(CANCEL_CHECK_STEPS) && cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+}
+
 pub fn perform(p: &Params, score: &Performance) -> Result<Output, String> {
     perform_with_mics(p, score, &[])
+}
+
+/// `perform_with_mics`(dry = 참) 또는 `perform_mics_only`(dry = 거짓)에 중간 취소를 더한 것.
+/// `cancel`이 켜지면 `Err(CANCELLED)`를 돌려준다. None이면 두 함수와 비트까지 같다.
+pub fn perform_cancellable(
+    p: &Params,
+    score: &Performance,
+    mics: &[[f64; 3]],
+    dry: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<Output, String> {
+    run(p, score, mics, dry, cancel)
 }
 
 /// 연주 + 3차원 공기장의 마이크(`air_volume`이 있을 때). 마이크의 자리는 `simulate_with_mics`와 같다.
@@ -152,7 +177,7 @@ pub fn perform_with_mics(
     score: &Performance,
     mics: &[[f64; 3]],
 ) -> Result<Output, String> {
-    run(p, score, mics, true)
+    run(p, score, mics, true, None)
 }
 
 /// `perform_with_mics`와 같되 Dry 음압(축상 방사)을 계산하지 않는다. `pressure`, `batter_pressure`,
@@ -162,11 +187,17 @@ pub fn perform_mics_only(
     score: &Performance,
     mics: &[[f64; 3]],
 ) -> Result<Output, String> {
-    run(p, score, mics, false)
+    run(p, score, mics, false, None)
 }
 
 /// `dry`가 거짓이면 두 막의 방사를 건너뛴다(방사는 막·공기·와이어 상태를 바꾸지 않는다).
-fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<Output, String> {
+fn run(
+    p: &Params,
+    score: &Performance,
+    mics: &[[f64; 3]],
+    dry: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<Output, String> {
     if p.stick_bending
         || p.tension_modulation != 0.0
         || p.tension_headroom != 1.0
@@ -273,6 +304,9 @@ fn run(p: &Params, score: &Performance, mics: &[[f64; 3]], dry: bool) -> Result<
     let mut live: Vec<usize> = Vec::with_capacity(sticks.len());
 
     for step in 0..steps {
+        if cancelled(cancel, step) {
+            return Err(CANCELLED.into());
+        }
         // 이번 스텝에 시작하는 타격
         for s in sticks.iter_mut().filter(|s| s.start == step) {
             let now = s.under(&batter.u);

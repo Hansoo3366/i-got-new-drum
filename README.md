@@ -11,7 +11,8 @@
 | 기본값 (`ignd render`) | "그냥 고무줄로 드럼 막 치는 느낌인디;" | CLI |
 | 촘촘한 공기의 믹스 (P1·Q1) | "오? 5번이 최고다", "이게 완전 좋진않은데 스네어 많이 비슷해졌네" | 실험 예제 (한 타에 약 2분) |
 | 연구용 구성 (`Sci`, 성긴 공기) | "그나마 고르자면 … 뮤트가 안된느낌이네" | 실험 예제 (한 타에 약 12초) |
-| 연구용 프리셋 (`research_close_mic` = `Sc`) | 촘촘한 공기와 구별됨(3/3), 녹음에 가까운 쪽은 모름. "텅 빈 소리 같은 느낌" | `ignd render` (한 타 약 12초, 2.5초 연타 약 72초) |
+| 연구용 프리셋 (`research_close_mic` = `Sc`) | 촘촘한 공기와 구별됨(3/3), 녹음에 가까운 쪽은 모름. "텅 빈 소리 같은 느낌" | `ignd render` (한 타 약 15–20초, 실측 16.6초, 2.5초 연타 약 72초) |
+| 스튜디오 기본값 (2026-12-14 방향 전환) | 아직 청취 전. 비교 파일 `target/pivot_ab.wav` | `ignd serve` (문헌 막 손실, 3600/4200 N/m, 방·마이크 믹스, 한 타 약 1.3초) |
 
 연구용 구성은 촘촘한 공기와 성긴 공기의 선호가 갈리지 않아(세 판에서 하나씩) 빠른 쪽을 고른 것이며, 소리가 더 좋다는 뜻이 아닙니다. 기본값에 채택하지 않았습니다. 게이트 통과는 기획서의 수치 기준으로만 판정하고, 귀의 의견만으로 통과시키지 않기 때문입니다.
 
@@ -69,8 +70,10 @@ cargo build --release
   - `room`: `preset`(`anechoic`, `recording_studio`, `practice_room`, `cathedral`), `dimensions_m`, `surfaces`(6면 `west/east/south/north/floor/ceiling` 또는 `walls/floor/ceiling`, 값은 흡음률 α 또는 재질 이름), `max_order`, `air_absorption_np_per_m`.
   - `microphones[]`: `id`(영숫자·`_`·`-` 1–32자, `mix` 금지), `position_m`, `direction`, `pattern`(`omni`, `cardioid`, `figure8`).
   - `mix`: 마이크 id → 이득 [dB](−60–24).
+  - `microphones[].invert_polarity`: 콘솔의 위상 반전(Ø). 그 마이크의 트랙과 믹스 입력이 부호 반전됩니다.
+  - `instrument.head_damping`: `"legacy"`(기본, B0/B1 추정값) 또는 `"literature"`(σ0 20 /s, σ1 5.0e-4 m²/s, 연구용 프리셋과 같은 문헌 시뮬레이션 값). 방이 없어도 씁니다.
 - 방은 Image Source Method(Allen & Berkley)로 지정 차수까지 계산합니다. 두 막은 각자 중심의 점 음원이고, 마이크 지향성은 이미지마다 들어오는 방향으로 적용합니다. 후기 잔향·산란·대역별 흡음과 마이크 주파수 응답은 없습니다(manifest 근사 목록).
-- 마이크 트랙은 0 dBFS = 1000 Pa이고 Dry와 같은 길이입니다(그 뒤의 잔향은 자름). manifest `recording`에 방(Sabine/Eyring), 음원 좌표, 트랙별 거리·직접음 지연·RIR 감쇠가 있습니다.
+- 마이크 트랙은 0 dBFS = 2000 Pa(160 dB SPL)이고 Dry와 같은 길이입니다(그 뒤의 잔향은 자름). manifest `recording`에 방(Sabine/Eyring), 음원 좌표, 트랙별 거리·직접음 지연·RIR 감쇠가 있습니다.
 
 ### 자동 튜닝 (`hill-climb`)
 
@@ -92,6 +95,8 @@ cargo build --release
 - 127.0.0.1에만 열립니다. 다른 Host 헤더는 403, JSON이 아닌 POST는 415로 거절합니다. 화면 파일(`studio/`)은 바이너리에 들어 있습니다.
 - 화면: 원형 패드를 클릭하면 그 자리를 칩니다(세기 약 1 / 중 5 / 강 10 m/s). 윗막·아랫막 장력, 스트레이너, 연구용 프리셋, `--unhinged`를 바꿀 수 있고, 진단 값과 명세 JSON(복사·불러오기)이 보입니다.
 - 8러그(G3): 막(윗막·아랫막)을 고르고 "러그마다 따로 조이기"를 켜면 러그 8개를 슬라이더로 따로 바꿉니다. 막의 장력 슬라이더는 8러그를 같은 비로 옮깁니다. 히트맵은 서버가 렌더와 같은 풀이로 구한 장력장이고, 칸에 마우스를 올리면 그 자리 값이 보입니다.
+- 기본 명세(`GET /api/default`): 문헌 막 손실(`head_damping: literature`), 윗막 3600·아랫막 4200 N/m(측정 근거 없는 선택값), recording_studio 방, top + 위상 반전 bottom + room 믹스입니다. 패드 한 타 약 1.3 s, 프리뷰 6타 약 1 s(개발 머신). 듣기는 mix로 시작합니다.
+- 렌더 중에는 상태 줄에 경과 시간이 보입니다. 같은 종류의 새 요청이 오면 진행 중인 솔버를 32스텝 안에 끊습니다(프리셋에서 수 ms). 끊긴 요청은 409입니다.
 - 공간·마이크(G4): "방 안에서 가상 마이크로 녹음"을 켜면 방 평면도가 나옵니다. 방 프리셋과 치수를 고르고, 스네어와 마이크(top/bottom/room)를 끌어 옮깁니다.
   - top·bottom 마이크는 스네어를 따라가고, 마이크 축은 끌 때마다 막 중심(bottom은 아랫막)을 겨눕니다. 마이크 표에서 지향성, 높이, 믹스 이득을 바꿉니다.
   - 지향성 곡선은 수평으로 들어오는 소리의 이득이고, 점선은 극성이 반대인 쪽입니다. 선택한 마이크로 가는 1차 벽 반사 경로를 겹쳐 볼 수 있습니다.
@@ -225,7 +230,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 206 통과, 긴 시험·불합격 기록용 21건은 무시됨
+cargo test --release --workspace          # 213 통과, 긴 시험·불합격 기록용 21건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 

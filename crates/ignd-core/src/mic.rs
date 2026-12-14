@@ -11,8 +11,9 @@ use crate::room::{convolve, decay, rir, Decay, RirOptions, Room};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 마이크 트랙의 0 dBFS [Pa](근접 마이크용, 연구용 프리셋과 같다)
-pub const FULL_SCALE_PA: f64 = 1000.0;
+/// 마이크 트랙의 0 dBFS [Pa] = 160 dB SPL(콘솔 게인 선택). 처음(G4-2)은 1000 Pa였으나, 근접 마이크에서
+/// 10 m/s 타격이 1000 Pa를 넘어(방향 전환 P3, 최대 약 1130 Pa) 2000 Pa로 올렸다. 넘으면 오류다(자르지 않음).
+pub const FULL_SCALE_PA: f64 = 2000.0;
 /// 마이크 수 상한
 pub const MAX_MICS: usize = 16;
 /// 마이크가 방 벽에서 떨어져야 하는 거리 [m]
@@ -48,6 +49,9 @@ pub struct MicSpec {
     /// 마이크가 겨누는 방향(크기는 무시, 영벡터 금지)
     pub direction: [f64; 3],
     pub pattern: Pattern,
+    /// 콘솔의 위상 반전(Ø). 참이면 이 마이크의 채널(트랙과 믹스 입력)을 부호 반전한다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert_polarity: bool,
 }
 
 impl MicSpec {
@@ -119,6 +123,11 @@ pub fn record(
             if let Some(x) = y.get(n + r.lead) {
                 *v += x;
             }
+        }
+    }
+    if mic.invert_polarity {
+        for v in track.iter_mut() {
+            *v = -*v;
         }
     }
     Ok(track)

@@ -27,6 +27,7 @@ fn mic(id: &str, position_m: [f64; 3], direction: [f64; 3], pattern: Pattern) ->
         position_m,
         direction,
         pattern,
+        invert_polarity: false,
     }
 }
 

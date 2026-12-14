@@ -79,6 +79,31 @@ pub struct Instrument {
     /// 방 안의 윗막 중심 [x, y, z] [m](z 위). `room`이 있을 때만 쓴다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position_m: Option<[f64; 3]>,
+    /// 막 손실 모델. 없으면 legacy(기본 B0, B1)다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_damping: Option<HeadDamping>,
+}
+
+/// 막 손실 모델(−σ0∂t + σ1∂tΔ)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadDamping {
+    /// 기본 모드 감쇠 추정값 B0, B1(`membrane::DAMPING_B0/B1`)
+    Legacy,
+    /// 문헌의 시뮬레이션 값 σ0 = 20 /s, σ1 = 5.0e-4 m²/s(연구용 프리셋과 같음)
+    Literature,
+}
+
+impl HeadDamping {
+    /// 문헌 막 손실 (σ0 [1/s], σ1 [m²/s])
+    pub const LITERATURE: (f64, f64) = (20.0, 5.0e-4);
+
+    pub fn head_loss(self) -> Option<(f64, f64)> {
+        match self {
+            HeadDamping::Legacy => None,
+            HeadDamping::Literature => Some(Self::LITERATURE),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +341,12 @@ impl SnareSpec {
         if self.render.preset.is_some() {
             self.check_preset()?;
         }
+        if self.render.preset.is_some() && self.instrument.head_damping.is_some() {
+            return Err(
+                "연구용 프리셋은 이미 문헌 막 손실을 씁니다. instrument.head_damping을 빼세요"
+                    .into(),
+            );
+        }
         self.recording_setup()?;
         let nodes = self.node_estimate();
         if nodes > MAX_NODES as f64 {
@@ -411,7 +442,7 @@ impl SnareSpec {
     pub fn preset_params(&self) -> Option<Params> {
         self.render.preset?;
         Some(Params {
-            head_loss: Some((20.0, 5.0e-4)),
+            head_loss: Some(HeadDamping::LITERATURE),
             air_viscosity_m: 2.0e-6,
             air_volume: Some(AirVolume {
                 inside: true,
@@ -460,6 +491,7 @@ impl SnareSpec {
             wire_preload_m: i.strainer.preload_m,
             batter_lugs: i.batter.lug_tensions_n_per_m,
             resonant_lugs: i.resonant.lug_tensions_n_per_m,
+            head_loss: i.head_damping.and_then(HeadDamping::head_loss),
             fs: self.fs(),
             seconds: self.render.duration_s,
             ..Params::default()
@@ -533,7 +565,11 @@ pub fn approximations(spec: &SnareSpec) -> Vec<String> {
         format!("와이어: 스트레이너 OFF는 와이어를 {} m 떨어뜨리고 레버는 {} s에 걸쳐 움직임(자료 없는 가정)",
             crate::performance::LEVER_DROP_M, crate::performance::LEVER_TIME_S),
         "접촉: 집중 질량 스틱과 원판 팁, 스틱 굽힘 없음, 접촉 강성 추정값".into(),
-        "감쇠: 모드 감쇠 추정값. 쉘·림·스틱 몸통의 소리 없음".into(),
+        if spec.instrument.head_damping == Some(HeadDamping::Literature) {
+            "감쇠: 막 손실은 문헌의 시뮬레이션 값(σ0 20 /s, σ1 5.0e-4 m²/s, 저자들이 마일러로 가정한 값이며 측정값이 아님). 쉘·림·스틱 몸통의 소리 없음".into()
+        } else {
+            "감쇠: 모드 감쇠 추정값. 쉘·림·스틱 몸통의 소리 없음".into()
+        },
         match spec.render.quality {
             Quality::Draft => "샘플레이트: 내부 48 kHz, 접촉에서 생긴 고역의 에일리어싱이 남음".into(),
             Quality::Production => "샘플레이트: 내부 96 kHz를 48 kHz로 내림(20 kHz까지 평탄)".into(),
@@ -557,7 +593,7 @@ pub const RECORDING_APPROXIMATIONS: [&str; 6] = [
     "공간: 공기 흡수는 광대역 단일값(ISO 9613-1 1 kHz, 20 °C·50 %RH), 주파수 의존 없음",
     "마이크 음원: 윗막·아랫막을 각자의 중심에 놓인 무지향 점 음원으로 봄. 음원 신호는 Dry 축상 기여(막마다 바깥면 극성: 윗막은 위, 아랫막은 아래). 헤드 크기에 따른 지향성, 근거리장, 쉘 회절, 막 사이 음향 단락 무시",
     "마이크: 이상 지향성(omni 1, cardioid (1 + cos θ)/2, figure8 cos θ), 주파수 응답·근접효과·자체 잡음 없음",
-    "마이크 트랙: 렌더 길이(Dry와 같음) 뒤의 잔향은 자름. 0 dBFS = 1000 Pa",
+    "마이크 트랙: 렌더 길이(Dry와 같음) 뒤의 잔향은 자름. 0 dBFS = 2000 Pa(160 dB SPL). invert_polarity인 마이크는 트랙과 믹스 입력이 부호 반전된 채널(콘솔 Ø)",
 ];
 
 /// 명세에 맞춘 미구현 목록. 러그·방이 없는 명세는 `NOT_IMPLEMENTED` 그대로다(기존 manifest와 바이트 일치).

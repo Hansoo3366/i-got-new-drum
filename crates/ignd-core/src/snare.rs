@@ -1051,14 +1051,22 @@ pub fn simulate(p: &Params) -> Result<Output, String> {
     simulate_with(p, &[])
 }
 
+/// `simulate`에 중간 취소를 더한 것(`performance::CANCEL_CHECK_STEPS`마다 확인, 켜지면 `Err(CANCELLED)`).
+pub fn simulate_cancellable(
+    p: &Params,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Output, String> {
+    run(p, &[], None, &[], cancel)
+}
+
 /// 관측점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m]. 아랫막까지의 거리에는 깊이를 더한다.
 pub fn simulate_with(p: &Params, probes: &[[f64; 3]]) -> Result<Output, String> {
-    run(p, probes, None, &[])
+    run(p, probes, None, &[], None)
 }
 
 /// 3차원 바깥 공기(`air_volume`)의 압력을 점마다 기록한다(실험용). 점은 윗막 중심 기준 (x, y, 윗막 위 높이 z) [m].
 pub fn simulate_with_mics(p: &Params, mics: &[[f64; 3]]) -> Result<Output, String> {
-    run(p, &[], None, mics)
+    run(p, &[], None, mics, None)
 }
 
 /// 스틱 접촉 대신 정해진 힘 F(t) [N]을 윗막의 팁 원판에 가한다(실험용). 에너지 기록은 지원하지 않는다.
@@ -1066,7 +1074,7 @@ pub fn simulate_forced(p: &Params, force: &[f64]) -> Result<Output, String> {
     if p.record_energy {
         return Err("정해진 힘에서는 에너지를 기록하지 않습니다".into());
     }
-    run(p, &[], Some(force), &[])
+    run(p, &[], Some(force), &[], None)
 }
 
 fn run(
@@ -1074,6 +1082,7 @@ fn run(
     probes: &[[f64; 3]],
     forced: Option<&[f64]>,
     mics: &[[f64; 3]],
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Output, String> {
     let k = 1.0 / p.fs;
     let steps = (p.seconds * p.fs).round() as usize;
@@ -1229,6 +1238,9 @@ fn run(
     let mut previous = scale + static_energy;
 
     for step in 0..steps {
+        if crate::performance::cancelled(cancel, step) {
+            return Err(crate::performance::CANCELLED.into());
+        }
         batter.predict();
         resonant.predict();
         // 공기: 현재 부피 변화로 압력을 정한다(도약 격자의 2차 퍼텐셜).

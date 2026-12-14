@@ -8,14 +8,15 @@
 //!   더 새 요청이 있으면 계산하지 않고 409로 버린다. 이미 시작한 솔버는 끝까지 돈다(중간 취소 없음).
 //! - 화면 파일(`studio/`)은 바이너리에 들어 있어 어느 폴더에서 실행해도 된다.
 use ignd_core::analysis::diagnose;
+use ignd_core::performance::CANCELLED;
 use ignd_core::render::FULL_SCALE_PA;
-use ignd_core::snare_render::render_snare;
+use ignd_core::snare_render::render_snare_cancellable;
 use ignd_core::snare_spec::{self, Event, Preset, Quality, SnareSpec};
 use ignd_core::spec::SAMPLE_RATE_HZ;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,12 @@ const STYLE_CSS: &str = include_str!("../../../studio/style.css");
 const APP_JS: &str = include_str!("../../../studio/app.js");
 
 /// `/api/default`: 기본 스네어(README의 예제 악기), 0.6 s draft 단타
+/// 스튜디오 기본 명세(방향 전환 P3). CLI 골든·examples와 무관하다.
+/// - 막 손실: 문헌 값(`head_damping: literature`). 연구용 프리셋과 같은 σ0, σ1.
+/// - 장력: 윗막 3600, 아랫막 4200 N/m. 아랫막을 더 조이는 흔한 관행을 따른 선택값이며 측정 근거는 없다.
+///   장력이 높을수록 막 격자가 성겨 빨라진다(0.6 s 한 타, 방·마이크 포함 약 1.3 s). 4000/4800은 더 빠르지만
+///   10 m/s 강타에서 Dry 피크가 Dry 풀스케일 200 Pa를 넘어(최대 약 222 Pa) 쓰지 않았다.
+/// - 녹음: recording_studio 방, top(카디오이드) + 위상 반전 bottom(카디오이드) + room(무지향) 믹스.
 pub const DEFAULT_SPEC: &str = r#"{
   "schema_version": "0.2-g1",
   "mode": "realistic",
@@ -36,15 +43,25 @@ pub const DEFAULT_SPEC: &str = r#"{
     "type": "membrane.snare",
     "diameter_m": 0.3556,
     "depth_m": 0.1397,
-    "batter": { "tension_n_per_m": 3000.0, "area_density_kg_m2": 0.353 },
-    "resonant": { "tension_n_per_m": 3000.0, "area_density_kg_m2": 0.106 },
+    "batter": { "tension_n_per_m": 3600.0, "area_density_kg_m2": 0.353 },
+    "resonant": { "tension_n_per_m": 4200.0, "area_density_kg_m2": 0.106 },
     "strainer": { "engaged": true, "wire_count": 20, "wire_tension_n": 5.0,
-                  "wire_density_kg_m": 0.003, "wire_length_m": 0.33, "preload_m": 0.0 }
+                  "wire_density_kg_m": 0.003, "wire_length_m": 0.33, "preload_m": 0.0 },
+    "position_m": [3.6, 3.0, 0.65],
+    "head_damping": "literature"
   },
   "performance": [
     { "time_s": 0.0, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 }
   ],
-  "render": { "sample_rate_hz": 48000, "duration_s": 0.6, "quality": "draft" }
+  "render": { "sample_rate_hz": 48000, "duration_s": 0.6, "quality": "draft" },
+  "room": { "preset": "recording_studio", "dimensions_m": [8.0, 6.0, 3.5] },
+  "microphones": [
+    { "id": "top", "position_m": [3.702, 3.071, 0.71], "direction": [-0.739, -0.514, -0.435], "pattern": "cardioid" },
+    { "id": "bottom", "position_m": [3.702, 2.929, 0.45], "direction": [-0.738, 0.514, 0.437], "pattern": "cardioid",
+      "invert_polarity": true },
+    { "id": "room", "position_m": [5.6, 4.3, 1.6], "direction": [-0.779, -0.506, -0.37], "pattern": "omni" }
+  ],
+  "mix": { "top": 0.0, "bottom": -3.0, "room": -6.0 }
 }
 "#;
 
@@ -61,6 +78,19 @@ struct State {
     preview_gen: AtomicU64,
     render_lock: Mutex<()>,
     preview_lock: Mutex<()>,
+    /// 진행 중인 렌더·프리뷰 솔버의 취소 플래그. 같은 종류의 새 요청이 오면 올린다.
+    render_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    preview_cancel: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+/// 새 취소 플래그를 걸고, 걸려 있던(진행 중인) 이전 솔버의 플래그를 올린다.
+fn take_turn(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut cur = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = cur.replace(Arc::clone(&flag)) {
+        old.store(true, Ordering::SeqCst);
+    }
+    flag
 }
 
 pub fn run(port: u16) -> Result<(), String> {
@@ -80,6 +110,8 @@ pub fn run(port: u16) -> Result<(), String> {
         preview_gen: AtomicU64::new(0),
         render_lock: Mutex::new(()),
         preview_lock: Mutex::new(()),
+        render_cancel: Mutex::new(None),
+        preview_cancel: Mutex::new(None),
     });
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -307,7 +339,7 @@ struct Rendered {
     elapsed_ms: f64,
 }
 
-/// 마이크 트랙과 믹스를 WAV(0 dBFS = 1000 Pa)로 담은 응답 항목
+/// 마이크 트랙과 믹스를 WAV(0 dBFS = `mic::FULL_SCALE_PA`)로 담은 응답 항목
 fn recording_json(rec: &ignd_core::snare_render::Recording) -> Result<Value, String> {
     use ignd_core::mic::FULL_SCALE_PA as MIC_FS;
     let peak = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -372,9 +404,9 @@ fn api_room_presets() -> Response {
     }
 }
 
-fn render_wav(spec: &SnareSpec) -> Result<Rendered, String> {
+fn render_wav(spec: &SnareSpec, cancel: Option<&AtomicBool>) -> Result<Rendered, String> {
     let t0 = Instant::now();
-    let r = render_snare(spec)?;
+    let r = render_snare_cancellable(spec, cancel)?;
     let full_scale = if spec.render.preset.is_some() {
         Preset::FULL_SCALE_PA
     } else {
@@ -400,12 +432,15 @@ fn api_render(req: &Request, state: &State) -> Response {
         Err(e) => return Response::error(400, &e),
     };
     let generation = state.render_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    // 진행 중인 이전 렌더를 바로 끊는다(솔버가 32스텝마다 플래그를 본다).
+    let cancel = take_turn(&state.render_cancel);
     let _turn = lock(&state.render_lock);
     if state.render_gen.load(Ordering::SeqCst) != generation {
         return superseded(generation);
     }
-    let r = match render_wav(&spec) {
+    let r = match render_wav(&spec, Some(&cancel)) {
         Ok(r) => r,
+        Err(e) if e == CANCELLED => return superseded(generation),
         Err(e) => return Response::error(400, &e),
     };
     if state.render_gen.load(Ordering::SeqCst) != generation {
@@ -485,11 +520,7 @@ pub fn preview_specs(
     for (pos_name, pos) in PREVIEW_POSITIONS {
         for (speed_name, speed) in PREVIEW_SPEEDS {
             let mut s = base.clone();
-            // 키 연주 캐시는 Dry만 쓴다(방·마이크 트랙은 패드 클릭 렌더에서 듣는다).
-            s.room = None;
-            s.microphones = None;
-            s.mix = None;
-            s.instrument.position_m = None;
+            // 방·마이크가 있으면 키 연주 캐시도 트랙과 믹스를 함께 만든다(듣기 선택을 따름).
             s.performance = vec![Event::Strike {
                 time_s: 0.0,
                 position_normalized: pos,
@@ -510,6 +541,7 @@ fn api_preview(req: &Request, state: &State) -> Response {
         Err(e) => return Response::error(400, &e),
     };
     let generation = state.preview_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = take_turn(&state.preview_cancel);
     let _turn = lock(&state.preview_lock);
     if state.preview_gen.load(Ordering::SeqCst) != generation {
         return superseded(generation);
@@ -529,7 +561,7 @@ fn api_preview(req: &Request, state: &State) -> Response {
                 let Some((_, _, spec)) = specs.get(i) else {
                     break;
                 };
-                let r = render_wav(spec);
+                let r = render_wav(spec, Some(&cancel));
                 *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             });
         }
@@ -561,6 +593,7 @@ fn api_preview(req: &Request, state: &State) -> Response {
                     "wav_base64": base64(&r.wav),
                     "elapsed_ms": r.elapsed_ms,
                     "peak_pressure_pa": r.stats["peak_pressure_pa"],
+                    "recording": r.recording,
                 }),
                 Some(Err(e)) => json!({ "error": e }),
                 None => json!({ "error": "계산되지 않았습니다" }),
