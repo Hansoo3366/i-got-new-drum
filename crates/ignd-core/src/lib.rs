@@ -18,4 +18,5 @@ pub mod snare;
 pub mod snare_render;
 pub mod snare_spec;
 pub mod spec;
+pub mod tension;
 mod wires;

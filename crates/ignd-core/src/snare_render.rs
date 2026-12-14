@@ -375,4 +375,47 @@ mod tests {
             assert!(start < (0.1 * fs).round(), "{quality}");
         }
     }
+
+    /// G3-1: 명세의 8러그. 평균이 기준 장력과 다르거나 realistic 범위 밖이면 거부하고, 받으면 렌더에 쓰며
+    /// 다시 쓴 JSON에 그대로 남는다. 러그가 없으면 직렬화에도 나오지 않는다.
+    #[test]
+    fn lug_tensions_in_the_spec() {
+        let with = |lugs: serde_json::Value, tension: f64, unhinged: bool| {
+            let text = include_str!("../../../tests/golden/snare_off.spec.json")
+                .replace("\"duration_s\": 0.4", "\"duration_s\": 0.05");
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v["instrument"]["batter"]["lug_tensions_n_per_m"] = lugs;
+            v["instrument"]["batter"]["tension_n_per_m"] = tension.into();
+            SnareSpec::from_json(&v.to_string(), unhinged)
+        };
+        let lugs = [
+            2800.0, 3400.0, 4200.0, 3600.0, 3000.0, 2900.0, 3100.0, 3000.0,
+        ];
+        let mean = crate::tension::lug_mean(&lugs);
+        let ok = with(serde_json::json!(lugs), mean, false).unwrap();
+        assert_eq!(ok.params().batter_lugs, Some(lugs));
+        assert_eq!(ok.params().resonant_lugs, None);
+        let back = serde_json::to_value(&ok).unwrap();
+        assert_eq!(
+            back["instrument"]["batter"]["lug_tensions_n_per_m"],
+            serde_json::json!(lugs)
+        );
+        assert!(back["instrument"]["resonant"]
+            .get("lug_tensions_n_per_m")
+            .is_none());
+        let r = render_snare(&ok).unwrap();
+        assert!(r.pressure_pa.iter().all(|v| v.is_finite()));
+        let e = with(serde_json::json!(lugs), mean + 1.0, false).unwrap_err();
+        assert!(e.contains("8러그 평균"), "{e}");
+        let mut low = lugs;
+        low[0] = 400.0;
+        let low_mean = crate::tension::lug_mean(&low);
+        let e = with(serde_json::json!(low), low_mean, false).unwrap_err();
+        assert!(e.contains("lug_tensions_n_per_m[0]"), "{e}");
+        assert!(with(serde_json::json!(low), low_mean, true).is_ok());
+        assert!(with(serde_json::json!(vec![3000.0; 7]), 3000.0, false).is_err());
+        let mut bad = lugs;
+        bad[3] = -1.0;
+        assert!(with(serde_json::json!(bad), crate::tension::lug_mean(&bad), true).is_err());
+    }
 }

@@ -435,7 +435,6 @@ impl WireSet {
         let n = resonant.n;
         let (bm, bw) = (1500.0, 400.0);
         let (am, aw) = (1.0 / (1.0 + bm * k), 1.0 / (1.0 + bw * k));
-        let lam_r = resonant.lam;
         let (gmr, gwr) = (am * k * k / resonant.cell, aw * k * k / self.wcell);
         let mut settled = false;
         for _ in 0..(3.0 * fs) as usize {
@@ -443,13 +442,9 @@ impl WireSet {
             for j in 1..n - 1 {
                 let (s, e) = resonant.spans[j];
                 for q in j * n + s..j * n + e {
-                    let lu = resonant.u[q - 1]
-                        + resonant.u[q + 1]
-                        + resonant.u[q - n]
-                        + resonant.u[q + n]
-                        - 4.0 * resonant.u[q];
+                    let st = resonant.stiffness(&resonant.u, q);
                     resonant.un[q] =
-                        am * (2.0 * resonant.u[q] - (1.0 - bm * k) * resonant.up[q] + lam_r * lu);
+                        am * (2.0 * resonant.u[q] - (1.0 - bm * k) * resonant.up[q] + st);
                 }
             }
             for (t, lam) in self.wlam.iter().enumerate() {

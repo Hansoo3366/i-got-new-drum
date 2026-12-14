@@ -59,8 +59,13 @@ pub struct Instrument {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeadSpec {
+    /// 기준 장력 [N/m]. `lug_tensions_n_per_m`이 있으면 8러그 평균과 같아야 한다.
     pub tension_n_per_m: f64,
     pub area_density_kg_m2: f64,
+    /// 8러그의 경계 장력 [N/m](G3, SN-03). 러그 m은 각도 2πm/8(x = 와이어 방향에서 시작). 없으면 균일 장력.
+    /// 볼트 회전량·토크가 아니라 경계의 장력이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lug_tensions_n_per_m: Option<[f64; 8]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +198,33 @@ impl SnareSpec {
         }
         check("strainer.preload_m", s.preload_m, 0.0, 1.0)?;
         check("strainer.wire_count", s.wire_count as f64, 1.0, 1e4)?;
+        for (name, h) in [("batter", &i.batter), ("resonant", &i.resonant)] {
+            if let Some(lugs) = &h.lug_tensions_n_per_m {
+                for (m, t) in lugs.iter().enumerate() {
+                    check(
+                        &format!("{name}.lug_tensions_n_per_m[{m}]"),
+                        *t,
+                        positive,
+                        1e12,
+                    )?;
+                    if self.mode == Mode::Realistic {
+                        check(
+                            &format!("{name}.lug_tensions_n_per_m[{m}]"),
+                            *t,
+                            500.0,
+                            10_000.0,
+                        )?;
+                    }
+                }
+                let mean = crate::tension::lug_mean(lugs);
+                if (mean - h.tension_n_per_m).abs() > 1e-9 * mean {
+                    return Err(format!(
+                        "{name}.tension_n_per_m({})은 8러그 평균({mean})과 같아야 합니다",
+                        h.tension_n_per_m
+                    ));
+                }
+            }
+        }
         if self.mode == Mode::Realistic {
             check("diameter_m", i.diameter_m, 0.2, 0.42)?;
             check("depth_m", i.depth_m, 0.05, 0.3)?;
@@ -358,6 +390,8 @@ impl SnareSpec {
             },
             strainer_on: i.strainer.engaged,
             wire_preload_m: i.strainer.preload_m,
+            batter_lugs: i.batter.lug_tensions_n_per_m,
+            resonant_lugs: i.resonant.lug_tensions_n_per_m,
             fs: self.fs(),
             seconds: self.render.duration_s,
             ..Params::default()

@@ -234,6 +234,11 @@ pub struct Params {
     pub air_viscosity_m: f64,
     /// 윗막의 한 곳에 붙인 뮤트젤. 실험용, 기본 없음(`air_volume` 필요).
     pub gel: Option<Gel>,
+    /// 윗막 8러그의 경계 장력 [N/m](G3, SN-03). 러그 m은 각도 2πm/8(x축에서 시작). None이면 균일 장력.
+    /// 있으면 `batter.tension_n_per_m`은 기준 장력(손실·에너지의 B1 항)이고 장력장은 러그에서 푼다.
+    pub batter_lugs: Option<[f64; 8]>,
+    /// 아랫막 8러그의 경계 장력 [N/m]. `batter_lugs`와 같다.
+    pub resonant_lugs: Option<[f64; 8]>,
     /// 와이어의 실험용 손실·강성(기본 0, 연주 엔진은 지원하지 않는다).
     pub wire_extra: WireExtra,
     /// 줄별 접촉력과 와이어 역학 에너지를 기록한다(진단용).
@@ -284,6 +289,8 @@ impl Default for Params {
             head_loss: None,
             air_viscosity_m: 0.0,
             gel: None,
+            batter_lugs: None,
+            resonant_lugs: None,
             wire_extra: WireExtra::default(),
             record_wires: false,
             air_volume: None,
@@ -392,6 +399,16 @@ pub(crate) struct Membrane {
     ring_sum: [Vec<f64>; 3],
     pub(crate) volume: f64,
     pub(crate) volume_prev: f64,
+    /// 8러그 비균일 장력장(G3). None이면 균일 λ.
+    pub(crate) field: Option<Field>,
+}
+
+/// 비균일 장력장의 노드 장력과 면 계수. 면 계수는 λ_f = T_f·k²/(ρh²), T_f = (T_p + T_q)/2(대칭)이다.
+/// `lx[p]`는 p와 p+1 사이, `ly[p]`는 p와 p+n 사이의 면이다.
+pub(crate) struct Field {
+    pub(crate) t: Vec<f64>,
+    pub(crate) lx: Vec<f64>,
+    pub(crate) ly: Vec<f64>,
 }
 
 impl Membrane {
@@ -452,7 +469,41 @@ impl Membrane {
             ring_sum: [Vec::new(), Vec::new(), Vec::new()],
             volume: 0.0,
             volume_prev: 0.0,
+            field: None,
         })
+    }
+
+    /// 8러그의 장력장을 풀어 면 계수를 둔다. `t_ref`는 이 막의 λ를 정한 기준 장력이다. `set_loss`와
+    /// `add_mass`보다 먼저 부른다(격자는 max(T)/t_ref의 여유로 미리 잡혀 있어야 한다).
+    pub(crate) fn set_lugs(&mut self, lugs: &[f64; 8], t_ref: f64) -> Result<(), String> {
+        let t = crate::tension::solve_field(lugs, self.n, self.half, &self.spans)?;
+        let n = self.n;
+        let mut lx = vec![0.0; n * n];
+        let mut ly = vec![0.0; n * n];
+        for p in 0..n * n {
+            if p + 1 < n * n {
+                lx[p] = self.lam * (0.5 * (t[p] + t[p + 1]) / t_ref);
+            }
+            if p + n < n * n {
+                ly[p] = self.lam * (0.5 * (t[p] + t[p + n]) / t_ref);
+            }
+        }
+        self.field = Some(Field { t, lx, ly });
+        Ok(())
+    }
+
+    /// 노드 p의 강성항(λ가 곱해진 라플라시안). 균일이면 λ·Δz, 장력장이면 Σ_f λ_f (z_q − z_p).
+    pub(crate) fn stiffness(&self, z: &[f64], p: usize) -> f64 {
+        let n = self.n;
+        match &self.field {
+            None => self.lam * (z[p - 1] + z[p + 1] + z[p - n] + z[p + n] - 4.0 * z[p]),
+            Some(f) => {
+                f.lx[p - 1] * (z[p - 1] - z[p])
+                    + f.lx[p] * (z[p + 1] - z[p])
+                    + f.ly[p - n] * (z[p - n] - z[p])
+                    + f.ly[p] * (z[p + n] - z[p])
+            }
+        }
     }
 
     /// 격자를 그대로 두고 손실을 (B0, B1)로 바꾼다. `add_mass`보다 먼저 부른다.
@@ -471,6 +522,11 @@ impl Membrane {
         let ratio = 1.0 + extra * self.h * self.h / self.cell;
         self.cell *= ratio;
         self.lam /= ratio;
+        if let Some(f) = &mut self.field {
+            for v in f.lx.iter_mut().chain(f.ly.iter_mut()) {
+                *v /= ratio;
+            }
+        }
         self.dam /= ratio;
         self.b0k /= ratio;
         let a = 1.0 / (1.0 + self.b0k);
@@ -562,6 +618,10 @@ impl Membrane {
     }
 
     pub(crate) fn predict(&mut self) {
+        if self.field.is_some() {
+            self.predict_field();
+            return;
+        }
         let n = self.n;
         let (a, b0k, lam, dam) = (self.a, self.b0k, self.lam, self.dam);
         for j in 1..n - 1 {
@@ -590,6 +650,22 @@ impl Membrane {
                 let lu = ul[i] + ur[i] + ud[i] + uu[i] - 4.0 * uc[i];
                 let lp = pl[i] + pr[i] + pd[i] + pu[i] - 4.0 * pc[i];
                 o[i] = a * (2.0 * uc[i] - (1.0 - b0k) * pc[i] + lam * lu + dam * (lu - lp));
+            }
+        }
+    }
+
+    /// 장력장의 갱신: 강성은 면 계수의 대칭 차분, B0·B1 손실은 기준 장력의 균일 라플라시안.
+    fn predict_field(&mut self) {
+        let n = self.n;
+        let (a, b0k, dam) = (self.a, self.b0k, self.dam);
+        for j in 1..n - 1 {
+            let (s, e) = self.spans[j];
+            for p in j * n + s..j * n + e {
+                let (u, up) = (&self.u, &self.up);
+                let lu = u[p - 1] + u[p + 1] + u[p - n] + u[p + n] - 4.0 * u[p];
+                let lp = up[p - 1] + up[p + 1] + up[p - n] + up[p + n] - 4.0 * up[p];
+                let st = self.stiffness(u, p);
+                self.un[p] = a * (2.0 * u[p] - (1.0 - b0k) * up[p] + st + dam * (lu - lp));
             }
         }
     }
@@ -635,7 +711,12 @@ impl Membrane {
                 kin += 0.5 * v * v;
                 let lap = |z: &[f64]| 4.0 * z[p] - z[p - 1] - z[p + 1] - z[p - n] - z[p + n];
                 let (ln, lo) = (lap(&self.un), lap(&self.u));
-                pot += 0.5 * c2 / (self.h * self.h) * self.u[p] * ln;
+                if self.field.is_some() {
+                    // −Σ u·S(u⁺)/k²: 균일이면 c²/h²·u·Δ⁻u⁺와 같다(λ = c²k²/h²).
+                    pot -= 0.5 / (k * k) * self.u[p] * self.stiffness(&self.un, p);
+                } else {
+                    pot += 0.5 * c2 / (self.h * self.h) * self.u[p] * ln;
+                }
                 cor -= 0.5 * k * b1 * c2 / (self.h * self.h) * v * (ln - lo) / k;
             }
         }
@@ -790,20 +871,68 @@ pub(crate) struct Heads {
     pub(crate) extra_mass: f64,
 }
 
+/// 러그 장력장의 격자 여유 max(T)/T_ref(1 아래로는 내리지 않는다). 러그가 없으면 1.
+fn lug_room(head: &Head, lugs: &Option<[f64; 8]>) -> Result<f64, String> {
+    match lugs {
+        None => Ok(1.0),
+        Some(l) => {
+            crate::tension::check_lugs(l)?;
+            let top = l.iter().copied().fold(f64::MIN, f64::max);
+            Ok((top / head.tension_n_per_m).max(1.0))
+        }
+    }
+}
+
+/// 막 하나를 러그 장력장까지 세운다(`setup_heads`와 `tension_field`가 같이 쓴다).
+fn head_membrane(
+    head: &Head,
+    lugs: &Option<[f64; 8]>,
+    p: &Params,
+    k: f64,
+    room: f64,
+) -> Result<Membrane, String> {
+    let mut m = Membrane::new(head, p.radius_m, k, p.damping, room * lug_room(head, lugs)?)?;
+    if let Some(l) = lugs {
+        m.set_lugs(l, head.tension_n_per_m)?;
+    }
+    Ok(m)
+}
+
+/// 렌더와 같은 격자에서 푼 막의 장력장: 막 안 노드의 (x, y, T) [m, m, N/m]. 러그가 없으면 균일 장력.
+/// `batter`가 거짓이면 아랫막.
+pub fn tension_field(p: &Params, batter: bool) -> Result<Vec<(f64, f64, f64)>, String> {
+    let k = 1.0 / p.fs;
+    let room = if p.air_volume.is_some() {
+        HEAD_HEADROOM
+    } else {
+        1.0
+    };
+    let (head, lugs, room) = if batter {
+        (&p.batter, &p.batter_lugs, p.tension_headroom * room)
+    } else {
+        (&p.resonant, &p.resonant_lugs, room)
+    };
+    let m = head_membrane(head, lugs, p, k, room)?;
+    Ok(m.positions()
+        .into_iter()
+        .map(|(q, x, y)| {
+            let t = m.field.as_ref().map_or(head.tension_n_per_m, |f| f.t[q]);
+            (x, y, t)
+        })
+        .collect())
+}
+
 pub(crate) fn setup_heads(p: &Params, k: f64) -> Result<Heads, String> {
     let room = if p.air_volume.is_some() {
         HEAD_HEADROOM
     } else {
         1.0
     };
-    let mut batter = Membrane::new(
-        &p.batter,
-        p.radius_m,
-        k,
-        p.damping,
-        p.tension_headroom * room,
-    )?;
-    let mut resonant = Membrane::new(&p.resonant, p.radius_m, k, p.damping, room)?;
+    if p.tension_modulation != 0.0 && (p.batter_lugs.is_some() || p.resonant_lugs.is_some()) {
+        return Err("장력 변조와 8러그 장력장은 함께 쓸 수 없습니다".into());
+    }
+    let mut batter = head_membrane(&p.batter, &p.batter_lugs, p, k, p.tension_headroom * room)?;
+    let mut resonant = head_membrane(&p.resonant, &p.resonant_lugs, p, k, room)?;
     let (mut b1b, mut b1r) = if p.damping {
         (DAMPING_B1, DAMPING_B1)
     } else {
@@ -1847,6 +1976,24 @@ mod tests {
     }
 
     /// 작업 1-3: 초고장력(--unhinged)으로 격자 칸이 반지름보다 크면 half = 0, h = ∞ 대신 Err다.
+    /// G3-1 시험 1(a): 러그 8개가 모두 기준 장력이면 장력장과 면 계수가 균일 값과 비트 단위로 같다.
+    #[test]
+    fn uniform_lugs_give_the_uniform_coefficients() {
+        let head = Head {
+            tension_n_per_m: 4108.2,
+            area_density_kg_m2: 0.106,
+        };
+        let mut m = Membrane::new(&head, 0.1778, 1.0 / 48_000.0, true, 1.0).unwrap();
+        m.set_lugs(&[4108.2; 8], 4108.2).unwrap();
+        let f = m.field.as_ref().unwrap();
+        assert!(f.t.iter().all(|t| t.to_bits() == 4108.2f64.to_bits()));
+        let n = m.n;
+        assert!(f.lx[..n * n - 1]
+            .iter()
+            .chain(&f.ly[..n * n - n])
+            .all(|l| l.to_bits() == m.lam.to_bits()));
+    }
+
     #[test]
     fn membrane_without_a_single_cell_is_rejected() {
         let k = 1.0 / 96_000.0;
