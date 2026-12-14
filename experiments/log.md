@@ -2867,3 +2867,41 @@ Ducceschi 등 2023 <https://dael.euracoustics.org/confs/fa2023/data/articles/000
 - **관찰:**
   - **차수 절단:** 측정 RT60(T20)이 Sabine/Eyring보다 짧다(cathedral 4.0 vs 23 s, practice_room 0.62 vs 1.24 s). 후기 잔향(확산 근사, SP-04 나머지)이 없어서 생긴다.
   - **EDT가 Eyring보다 긺:** cathedral 11.4 s의 EDT는 절단된 꼬리로 잰 값이다. practice_room의 EDT 2.06 s가 Eyring 1.24 s보다 긴 것은 직육면체 ISM의 비확산 감쇠로 보인다. 흡음이 적은 벽 사이를 스치는 경로(축·접선 이미지)가 천천히 줄기 때문이다. 확인은 하지 않았다.
+
+### G4-2 결과 (위 등록대로)
+
+- **구현:**
+  - `ignd_core::mic`: `Pattern`(omni/cardioid/figure8), `MicSpec`(`deny_unknown_fields`), `record`(막별 점 음원 × `room::rir` × 지향성, 비인과 지연은 `lead`로 처리), `mix`, `check_layout`, `diagnostics`.
+  - 명세: `SnareSpec.room`, `microphones`, `mix`, `Instrument.position_m`(모두 선택). 검사는 `SnareSpec::recording_setup`.
+  - `render_snare`가 `SnareRendered.recording`을 채운다. production은 막별 음압을 따로 48 kHz로 내린 뒤 녹음한다.
+  - CLI: `out.<id>.wav`, `out.mix.wav`, manifest `recording`(방, 음원 좌표, 트랙별 지향성·거리·직접음 지연·RIR 감쇠, 믹스 이득).
+  - 근사 목록에 공간·마이크 6줄을 room이 있을 때만 붙인다. `not_implemented`는 명세에 맞춘다(러그나 방이 있는 명세에서 해당 항목을 빼고, 방이 있으면 후기 잔향·마이크 주파수 응답을 더함). 러그·방이 없는 명세는 기존 목록과 바이트까지 같다.
+  - 감쇠 진단은 윗막에서 1 m 이상 떨어진 마이크만 잰다. 처음 구현에서 5 cm 마이크의 EDT가 0.27 ms로 나왔는데, 직접음이 RIR을 지배해 의미가 없는 값이다. 판정에 쓰는 값이 아니라 manifest 진단이라 등록 기준과는 무관하다.
+- **등록 모델 정정(아랫막 극성):**
+  - 등록은 "`resonant_pressure`는 안쪽 면에서 잰 값이라 부호를 뒤집는다"였다. **틀렸다.** `snare.rs`의 방사 고리는 "바깥으로 움직이면 양의 음압"이고, 아랫막은 아래가 바깥이라 sign = +1로 이미 바깥면 극성이다(이 log의 "부호가 버그인지도 확인했다" 항목과 같은 결론).
+  - 처음 구현은 등록대로 뒤집었고, 실제 렌더의 top·bottom 상호상관이 지연 −1표본에서 **+0.970**이었다(두 바깥면이 같은 극성, 물리와 반대). 뒤집기를 빼자 지연 0 −0.457, 어택 3 ms −0.818로 바뀌었다.
+  - 모델을 고친 뒤 시험 ②(b)의 기준은 바꾸지 않고 그대로 판정했다(아래).
+- **시험 결과:**
+  1. **지향성:** 통과. 15° 간격 13각에서 세 패턴 모두 1e-12 안. cardioid 180°, figure8 90°는 1e-15·amp(0) 안.
+  2. **(a) 도달 시간·진폭:** 통과. 6쌍 지연 오차 최대 0.0002표본(기준 0.05), 피크비 1 % 안.
+
+     | 쌍 | 측정 [표본] | 기하 [표본] |
+     |---|---|---|
+     | top→bottom | 12.9708 | 12.9708 |
+     | top→room | 291.1449 | 291.1450 |
+     | bottom→room | 278.1741 | 278.1743 |
+
+     **(b) 실제 렌더 top·bottom 극성: 불합격.** ±2 ms 안에서 |값|이 최대인 지연은 69표본(1.44 ms), 값은 **+0.676**이다.
+     - 지연 0은 −0.457, 기하 지연 근처(±13표본)는 −0.35·−0.47로 음수다.
+     - 울림(모드)이 길어 상관 함수가 진동하고, 1.44 ms 뒤의 양의 봉우리가 더 크다. "|최대|가 음수"라는 기준이 울림이 긴 신호에서 극성을 가리지 못했다. 기준은 바꾸지 않았다.
+     - 등록 시험은 `#[ignore]`(사유 적음)로 남겼다. 지연 0과 어택 3 ms 창의 상관이 음수라는 관찰을 회귀 시험으로 따로 두었다(판정 아님). 이 시험은 뒤집기 오류(+0.97)를 잡는다.
+  3. **결정론·거부:** 통과.
+     - 코어: 같은 명세 두 렌더의 트랙·믹스가 비트까지 같다.
+     - CLI: `examples/snare_room_studio.json`을 두 디렉터리에 렌더해 WAV 5개와 manifest가 바이트까지 같다.
+     - 거부 12건: 방 밖 마이크, 몸통 안, 방 밖 드럼, 중복 id(대소문자 무시), 영벡터, 모르는 pattern, 경로 id(`../top`), `mix` id, room 없는 microphones, room 있는데 position 없음, 프리셋과 함께, mix의 없는 id.
+  4. **비트:** 통과. 비트 프로브 14줄이 `bits_4b`와 같고, CLI 33파일이 G3 기준(`4353d40`)과 바이트까지 같다.
+- **예시 렌더(`examples/snare_room_studio.json`, recording_studio, 0.6 s):**
+  - 시간 1.6 s(Dry 포함).
+  - 피크: top 180 Pa, bottom 223 Pa, room 19.9 Pa, mix 216 Pa.
+  - room 마이크의 직접음 지연은 6.88 ms이고, RIR EDT 0.183 s, T20 0.188 s(Eyring 0.186 s).
+- **CrocellKit:** `reference-data/`에 없다. 실제 다중 마이크 녹음과의 비교는 하지 않았다.

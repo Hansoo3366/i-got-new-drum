@@ -11,6 +11,7 @@ pub mod guard;
 pub mod hill_climb;
 pub mod math;
 pub mod membrane;
+pub mod mic;
 pub mod performance;
 pub mod radiation;
 pub mod render;

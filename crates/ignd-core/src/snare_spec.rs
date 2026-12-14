@@ -1,10 +1,13 @@
 //! 스네어 작업 명세(G1, schema "0.2-g1"). 모르는 필드는 거부한다. 러그 하중 대신 장력을 N/m로 직접 받는다
 //! (러그 하중을 장력으로 바꾸는 보정값이 아직 없다, 1.1절).
 use crate::air::AirVolume;
+use crate::mic::MicSpec;
 use crate::performance::{Performance, Strike, Switch};
 use crate::radiation::DRY_DISTANCE_M;
+use crate::room::{Room, RoomSpec};
 use crate::snare::{Head, Params, Wire};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const SCHEMA_VERSION: &str = "0.2-g1";
 /// 한 번에 계산할 수 있는 막 노드 수와 노드·스텝의 상한(수치 방어선이며 물성 제한이 아니다)
@@ -40,6 +43,25 @@ pub struct SnareSpec {
     pub instrument: Instrument,
     pub performance: Vec<Event>,
     pub render: RenderSettings,
+    /// 방(G4-1). 있으면 `microphones`와 `instrument.position_m`이 필요하다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomSpec>,
+    /// 가상 마이크(G4-2). 트랙은 `out.<id>.wav`로 나온다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphones: Option<Vec<MicSpec>>,
+    /// 선택적 믹스: 마이크 id → 이득 [dB]. 있으면 `out.mix.wav`가 나온다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<BTreeMap<String, f64>>,
+}
+
+/// 방·마이크 배치를 검사하고 푼 결과
+#[derive(Debug, Clone)]
+pub struct RecordingSetup {
+    pub room: Room,
+    /// 윗막 중심 [m]
+    pub batter_center_m: [f64; 3],
+    /// 아랫막 중심 [m]
+    pub resonant_center_m: [f64; 3],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +76,9 @@ pub struct Instrument {
     pub batter: HeadSpec,
     pub resonant: HeadSpec,
     pub strainer: StrainerSpec,
+    /// 방 안의 윗막 중심 [x, y, z] [m](z 위). `room`이 있을 때만 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_m: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,6 +316,7 @@ impl SnareSpec {
         if self.render.preset.is_some() {
             self.check_preset()?;
         }
+        self.recording_setup()?;
         let nodes = self.node_estimate();
         if nodes > MAX_NODES as f64 {
             return Err(format!(
@@ -304,6 +330,48 @@ impl SnareSpec {
             ));
         }
         self.check_preset_air()
+    }
+
+    /// 방·마이크·믹스 검사. 방이 없으면 None(그때 microphones, mix, position_m은 쓸 수 없다).
+    pub fn recording_setup(&self) -> Result<Option<RecordingSetup>, String> {
+        let i = &self.instrument;
+        let Some(room) = &self.room else {
+            if self.microphones.is_some() || self.mix.is_some() {
+                return Err("microphones와 mix는 room과 함께만 쓸 수 있습니다".into());
+            }
+            if i.position_m.is_some() {
+                return Err("instrument.position_m은 room과 함께만 쓸 수 있습니다".into());
+            }
+            return Ok(None);
+        };
+        if self.render.preset.is_some() {
+            return Err("room/microphones는 연구용 프리셋과 함께 쓸 수 없습니다".into());
+        }
+        let room = room.resolve(self.mode == Mode::Realistic)?;
+        let center = i
+            .position_m
+            .ok_or("room이 있으면 instrument.position_m(윗막 중심)이 필요합니다")?;
+        let mics = self
+            .microphones
+            .as_deref()
+            .ok_or("room이 있으면 microphones가 필요합니다")?;
+        crate::mic::check_layout(&room, center, 0.5 * i.diameter_m, i.depth_m, mics)?;
+        if let Some(mix) = &self.mix {
+            if mix.is_empty() {
+                return Err("mix는 비울 수 없습니다".into());
+            }
+            for (id, db) in mix {
+                if !mics.iter().any(|m| &m.id == id) {
+                    return Err(format!("mix의 {id:?}는 microphones에 없는 id입니다"));
+                }
+                check(&format!("mix.{id}"), *db, -60.0, 24.0)?;
+            }
+        }
+        Ok(Some(RecordingSetup {
+            room,
+            batter_center_m: center,
+            resonant_center_m: [center[0], center[1], center[2] - i.depth_m],
+        }))
     }
 
     /// 프리셋의 3차원 공기: 렌더와 같은 검사(막 결합 안정, 격자, 점성, 마이크)와 칸·스텝 예산.
@@ -450,11 +518,17 @@ pub fn preset_approximations(spec: &SnareSpec) -> Vec<String> {
 
 /// manifest에 그대로 남기는 근사와 미구현 목록
 pub fn approximations(spec: &SnareSpec) -> Vec<String> {
-    vec![
+    let lugs = spec.instrument.batter.lug_tensions_n_per_m.is_some()
+        || spec.instrument.resonant.lug_tensions_n_per_m.is_some();
+    let mut out: Vec<String> = vec![
         "방사: 각 막을 배플에 놓인 평면 음원으로 보고 Rayleigh 적분(축상 1 m). 쉘 회절, 뒷면 단락, 아랫막이 몸통에 가려지는 것을 무시".into(),
         format!("방사: 윗막({DRY_DISTANCE_M} m)과 아랫막({DRY_DISTANCE_M} m + 깊이)의 음압을 더함(기획서가 정하지 않은 해석)"),
         "공기: 균일 압력 공동(부피만 봄), 공기 부하 질량과 방사 손실을 막에 되먹이지 않음".into(),
-        "막: 굽힘 강성 0, 완전 고정 경계, 작은 변위(장력 변조 없음), 균일 장력(러그별 하중 없음)".into(),
+        if lugs {
+            "막: 굽힘 강성 0, 완전 고정 경계, 작은 변위(장력 변조 없음), 8러그 장력장은 러그 경계값의 라플라스 해(등방, 편차 응력 무시)".into()
+        } else {
+            "막: 굽힘 강성 0, 완전 고정 경계, 작은 변위(장력 변조 없음), 균일 장력(러그별 하중 없음)".into()
+        },
         "와이어: 1D 등가 현(굽힘·마찰 없음), 줄 간격은 아랫막 격자 한 칸에 딸려 감".into(),
         format!("와이어: 스트레이너 OFF는 와이어를 {} m 떨어뜨리고 레버는 {} s에 걸쳐 움직임(자료 없는 가정)",
             crate::performance::LEVER_DROP_M, crate::performance::LEVER_TIME_S),
@@ -469,7 +543,39 @@ pub fn approximations(spec: &SnareSpec) -> Vec<String> {
             Mode::Unhinged => "범위: unhinged(물성·치수 제한 없음, 수치 방어선만)".into(),
         },
         "음색: 실제 녹음과 비교해 처음 5 ms의 고역이 부족함(원인 미확인, experiments/log.md)".into(),
-    ]
+    ];
+    if spec.room.is_some() {
+        out.extend(RECORDING_APPROXIMATIONS.iter().map(|s| s.to_string()));
+    }
+    out
+}
+
+/// 방·마이크 트랙의 근사(room이 있을 때만 manifest에 붙는다)
+pub const RECORDING_APPROXIMATIONS: [&str; 6] = [
+    "공간: 직육면체 Image Source Method(Allen & Berkley), 지정 차수까지만. 후기 잔향(확산 근사), 산란, 대역별 흡음 없음. 차수 절단 때문에 잔향 꼬리가 짧음",
+    "공간: 면 흡음률은 단일 대역 대표값(재질 표는 개발자가 정한 값이며 측정 DB가 아님), 반사 계수 √(1 − α)는 입사각과 무관",
+    "공간: 공기 흡수는 광대역 단일값(ISO 9613-1 1 kHz, 20 °C·50 %RH), 주파수 의존 없음",
+    "마이크 음원: 윗막·아랫막을 각자의 중심에 놓인 무지향 점 음원으로 봄. 음원 신호는 Dry 축상 기여(막마다 바깥면 극성: 윗막은 위, 아랫막은 아래). 헤드 크기에 따른 지향성, 근거리장, 쉘 회절, 막 사이 음향 단락 무시",
+    "마이크: 이상 지향성(omni 1, cardioid (1 + cos θ)/2, figure8 cos θ), 주파수 응답·근접효과·자체 잡음 없음",
+    "마이크 트랙: 렌더 길이(Dry와 같음) 뒤의 잔향은 자름. 0 dBFS = 1000 Pa",
+];
+
+/// 명세에 맞춘 미구현 목록. 러그·방이 없는 명세는 `NOT_IMPLEMENTED` 그대로다(기존 manifest와 바이트 일치).
+pub fn not_implemented(spec: &SnareSpec) -> Vec<&'static str> {
+    let lugs = spec.instrument.batter.lug_tensions_n_per_m.is_some()
+        || spec.instrument.resonant.lug_tensions_n_per_m.is_some();
+    let mut out: Vec<&'static str> = NOT_IMPLEMENTED
+        .into_iter()
+        .filter(|n| !(lugs && *n == "8러그 비균일 장력(G3)"))
+        .filter(|n| !(spec.room.is_some() && *n == "공간·마이크(G4)"))
+        .collect();
+    if spec.room.is_some() {
+        out.extend([
+            "후기 잔향·산란·대역별 흡음(SP-04/05)",
+            "실제 마이크 주파수 응답(REC-05)",
+        ]);
+    }
+    out
 }
 
 /// 프리셋이 쓰는 3차원 공기를 뺀 미구현 목록

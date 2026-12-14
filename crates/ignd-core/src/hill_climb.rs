@@ -475,6 +475,7 @@ mod tests {
                     lever_work_j: 0.0,
                     switch_guard,
                 },
+                recording: None,
             })
         }
     }

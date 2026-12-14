@@ -33,6 +33,20 @@ pub struct SnareStats {
 pub struct SnareRendered {
     pub pressure_pa: Vec<f64>,
     pub stats: SnareStats,
+    /// 방·마이크(G4-2)가 있을 때의 트랙
+    pub recording: Option<Recording>,
+}
+
+/// 가상 마이크 트랙(48 kHz, Dry와 같은 길이)
+#[derive(Debug, Clone)]
+pub struct Recording {
+    pub room: crate::room::Room,
+    pub batter_center_m: [f64; 3],
+    pub resonant_center_m: [f64; 3],
+    /// (마이크 id, 음압 [Pa]), 명세 순서
+    pub tracks: Vec<(String, Vec<f64>)>,
+    pub diagnostics: Vec<crate::mic::MicDiagnostics>,
+    pub mix: Option<Vec<f64>>,
 }
 
 /// 연구용 프리셋의 96 kHz 믹스(윗마이크 − 아랫마이크)와 통계. 연타와 전환은 연주 엔진이 푼다.
@@ -63,6 +77,7 @@ pub fn preset_mix(spec: &SnareSpec) -> Result<(Vec<f64>, SnareStats), String> {
 }
 
 pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
+    let mut recording = None;
     let (pressure, mut stats) = if spec.render.preset.is_some() {
         let (mix, stats) = preset_mix(spec)?;
         (decimate_by_two(&mix), stats)
@@ -70,6 +85,9 @@ pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
         let o = perform(&spec.params(), &spec.score())?;
         if o.diverged || o.pressure.iter().any(|v| !v.is_finite()) {
             return Err("수치 발산: 이 설정은 계산할 수 없습니다".into());
+        }
+        if spec.room.is_some() {
+            recording = Some(record(spec, &o)?);
         }
         let pressure = match spec.render.quality {
             Quality::Draft => o.pressure,
@@ -109,6 +127,54 @@ pub fn render_snare(spec: &SnareSpec) -> Result<SnareRendered, String> {
     Ok(SnareRendered {
         stats,
         pressure_pa: pressure,
+        recording,
+    })
+}
+
+/// 두 막을 점 음원으로 놓고 마이크마다 방의 RIR로 트랙을 만든다(G4-2).
+fn record(spec: &SnareSpec, o: &crate::snare::Output) -> Result<Recording, String> {
+    use crate::mic::{diagnostics, mix, record as record_mic, Source};
+    use crate::radiation::DRY_DISTANCE_M;
+    let setup = spec.recording_setup()?.ok_or("room이 없는 명세입니다")?;
+    let at48 = |x: &[f64]| match spec.render.quality {
+        Quality::Draft => x.to_vec(),
+        Quality::Production => decimate_by_two(x),
+    };
+    // Dry의 막별 기여는 이미 "바깥면이 바깥으로 움직이면 양의 음압"이다(윗막은 위, 아랫막은 아래). 그대로 쓴다.
+    let resonant = at48(&o.resonant_pressure);
+    let sources = [
+        Source {
+            position: setup.batter_center_m,
+            signal: at48(&o.batter_pressure),
+            ref_distance_m: DRY_DISTANCE_M,
+        },
+        Source {
+            position: setup.resonant_center_m,
+            signal: resonant,
+            ref_distance_m: DRY_DISTANCE_M + spec.instrument.depth_m,
+        },
+    ];
+    let fs = 48_000.0;
+    let len = sources[0].signal.len();
+    let mics = spec.microphones.as_deref().unwrap_or(&[]);
+    let mut tracks = Vec::new();
+    let mut diag = Vec::new();
+    for m in mics {
+        let t = record_mic(&setup.room, &sources, m, fs, len)?;
+        if t.iter().any(|v| !v.is_finite()) {
+            return Err(format!("마이크 {} 트랙에 NaN/Inf가 있습니다", m.id));
+        }
+        tracks.push((m.id.clone(), t));
+        diag.push(diagnostics(&setup.room, &sources, m, fs)?);
+    }
+    let mixed = spec.mix.as_ref().map(|g| mix(&tracks, g));
+    Ok(Recording {
+        room: setup.room,
+        batter_center_m: setup.batter_center_m,
+        resonant_center_m: setup.resonant_center_m,
+        tracks,
+        diagnostics: diag,
+        mix: mixed,
     })
 }
 

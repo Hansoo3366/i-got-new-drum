@@ -75,7 +75,11 @@ fn render_snare_spec(text: &str, out: &Path, unhinged: bool) -> Result<(), Strin
         return write_preset(&spec, preset, &r, out);
     }
     write_wav(&r.pressure_pa, r.stats.peak_pressure_pa, FULL_SCALE_PA, out)?;
-    let manifest = json!({
+    let recording = match &r.recording {
+        Some(rec) => Some(write_recording(&spec, rec, out)?),
+        None => None,
+    };
+    let mut manifest = json!({
         "engine": { "name": "ignd", "version": env!("CARGO_PKG_VERSION"), "gate": "G1" },
         "environment": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
         "spec": spec,
@@ -89,11 +93,77 @@ fn render_snare_spec(text: &str, out: &Path, unhinged: bool) -> Result<(), Strin
         },
         "stats": r.stats,
         "approximations": snare_spec::approximations(&spec),
-        "not_implemented": snare_spec::NOT_IMPLEMENTED,
+        "not_implemented": snare_spec::not_implemented(&spec),
     });
+    if let (Some(rec), Some(m)) = (recording, manifest.as_object_mut()) {
+        m.insert("recording".into(), rec);
+    }
     write_manifest(&manifest, out)?;
     warn_switch_guard(&r);
     Ok(())
+}
+
+/// 마이크 트랙 `out.<id>.wav`와 믹스 `out.mix.wav`를 쓰고 manifest의 `recording` 항목을 돌려준다.
+fn write_recording(
+    spec: &SnareSpec,
+    rec: &ignd_core::snare_render::Recording,
+    out: &Path,
+) -> Result<serde_json::Value, String> {
+    use ignd_core::mic::FULL_SCALE_PA as MIC_FS;
+    use ignd_core::room::FACES;
+    let peak = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let file = |suffix: &str| out.with_extension(format!("{suffix}.wav"));
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string());
+    let mics = spec.microphones.as_deref().unwrap_or(&[]);
+    let mut tracks = Vec::new();
+    for ((id, x), (m, d)) in rec.tracks.iter().zip(mics.iter().zip(&rec.diagnostics)) {
+        let path = file(id);
+        write_wav(x, peak(x), MIC_FS, &path)?;
+        tracks.push(json!({
+            "id": id,
+            "file": name(&path),
+            "pattern": m.pattern,
+            "position_m": m.position_m,
+            "direction": m.direction,
+            "peak_pa": peak(x),
+            "diagnostics": d,
+        }));
+    }
+    let mix = match (&rec.mix, &spec.mix) {
+        (Some(x), Some(gains)) => {
+            let path = file("mix");
+            write_wav(x, peak(x), MIC_FS, &path)?;
+            json!({ "file": name(&path), "gains_db": gains, "peak_pa": peak(x), "polarity": "트랙 극성 그대로 더함" })
+        }
+        _ => serde_json::Value::Null,
+    };
+    let room = &rec.room;
+    let alpha: serde_json::Map<String, serde_json::Value> = FACES
+        .iter()
+        .zip(room.alpha)
+        .map(|(f, a)| (f.to_string(), json!(a)))
+        .collect();
+    Ok(json!({
+        "room": {
+            "preset": spec.room.as_ref().and_then(|r| r.preset).map(|p| p.name()),
+            "dimensions_m": room.dimensions_m,
+            "absorption": alpha,
+            "max_order": room.max_order,
+            "air_absorption_np_per_m": room.air_absorption_np_per_m,
+            "sabine_rt60_s": room.sabine_rt60_s(),
+            "eyring_rt60_s": room.eyring_rt60_s(),
+        },
+        "sources": {
+            "batter_center_m": rec.batter_center_m,
+            "resonant_center_m": rec.resonant_center_m,
+        },
+        "signal": "마이크 트랙: 방 안의 음압(윗막·아랫막 점 음원 × ISM RIR × 마이크 지향성), Dry 아님",
+        "sample_rate_hz": SAMPLE_RATE_HZ,
+        "bits_per_sample": 24,
+        "full_scale_pa": MIC_FS,
+        "tracks": tracks,
+        "mix": mix,
+    }))
 }
 
 /// 클릭 Guard를 통과하지 못한 전환을 화면에 알린다(기본 경로와 프리셋이 같이 쓴다).

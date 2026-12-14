@@ -419,3 +419,60 @@ fn diagnose_and_compare_read_16bit_and_float_wavs() {
     ]));
     assert!(scaled["delta"]["crest_factor"].as_f64().unwrap().abs() < 1e-6);
 }
+
+/// G4-2 시험 3: 방·마이크 명세는 Dry, 마이크 트랙, 믹스, manifest를 쓰고 두 번 렌더하면 바이트까지 같다.
+#[test]
+fn room_spec_writes_mic_tracks_and_mix_deterministically() {
+    let spec = "../../examples/snare_room_studio.json";
+    let dirs = [temp("room_a"), temp("room_b")];
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+        render_ok(spec, &d.join("studio.wav"));
+    }
+    let files = [
+        "studio.wav",
+        "studio.top.wav",
+        "studio.bottom.wav",
+        "studio.room.wav",
+        "studio.mix.wav",
+        "studio.manifest.json",
+    ];
+    for f in files {
+        let (a, b) = (
+            std::fs::read(dirs[0].join(f)).unwrap(),
+            std::fs::read(dirs[1].join(f)).unwrap(),
+        );
+        assert!(a.len() > 1000 && a == b, "{f}");
+    }
+    let m: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dirs[0].join("studio.manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let rec = &m["recording"];
+    assert_eq!(rec["room"]["preset"], "recording_studio");
+    let ids: Vec<&str> = rec["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["top", "bottom", "room"]);
+    assert_eq!(rec["tracks"][0]["file"], "studio.top.wav");
+    assert_eq!(rec["mix"]["file"], "studio.mix.wav");
+    let text = m["approximations"].to_string();
+    assert!(text.contains("Image Source Method") && text.contains("점 음원"));
+    assert!(!m["not_implemented"].to_string().contains("공간·마이크(G4)"));
+}
+
+/// 방이 없는 명세의 manifest에는 recording이 없다(기존 바이트 유지).
+#[test]
+fn dry_spec_has_no_recording_section() {
+    let out = temp("dry_no_room.wav");
+    render_ok(SNARE, &out);
+    let m: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(out.with_extension("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(m.get("recording").is_none());
+    assert!(!out.with_extension("top.wav").exists());
+}
