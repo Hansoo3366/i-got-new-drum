@@ -296,3 +296,61 @@ fn serve_tension_field_for_the_heatmap() {
 fn ignd_cli_default_spec() -> &'static str {
     r#"{"schema_version":"0.2-g1","mode":"realistic","instrument":{"id":"s","type":"membrane.snare","diameter_m":0.3556,"depth_m":0.1397,"batter":{"tension_n_per_m":3000.0,"area_density_kg_m2":0.353},"resonant":{"tension_n_per_m":3000.0,"area_density_kg_m2":0.106},"strainer":{"engaged":true,"wire_count":20,"wire_tension_n":5.0,"wire_density_kg_m":0.003,"wire_length_m":0.33,"preload_m":0.0}},"performance":[{"time_s":0.0,"type":"strike","position_normalized":[0.0,0.3],"speed_m_s":5.0}],"render":{"sample_rate_hz":48000,"duration_s":0.6,"quality":"draft"}}"#
 }
+
+/// G4-3: 방 프리셋 목록과, 방·마이크 명세의 렌더 응답에 마이크 트랙·믹스가 CLI 파일과 같은 바이트로 들어간다.
+#[test]
+fn serve_room_presets_and_mic_tracks() {
+    let server = Server::start();
+    let (status, body) = server.request("GET", "/api/room-presets", &[], "");
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let names: Vec<&str> = v["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["cathedral", "practice_room", "recording_studio", "anechoic"]
+    );
+    assert_eq!(v["faces"].as_array().unwrap().len(), 6);
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/snare_room_studio.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (status, r) = server.post_json(
+        "/api/render",
+        &format!(r#"{{"spec": {text}, "unhinged": false}}"#),
+    );
+    assert_eq!(status, 200, "{r}");
+    let rec = &r["recording"];
+    let tracks = rec["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 3);
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("serve_room.wav");
+    let cli = Command::new(env!("CARGO_BIN_EXE_ignd"))
+        .args([
+            "render",
+            path.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    for t in tracks {
+        let id = t["id"].as_str().unwrap();
+        let file = std::fs::read(out.with_extension(format!("{id}.wav"))).unwrap();
+        assert!(unbase64(t["wav_base64"].as_str().unwrap()) == file, "{id}");
+    }
+    let mix = std::fs::read(out.with_extension("mix.wav")).unwrap();
+    assert!(unbase64(rec["mix"]["wav_base64"].as_str().unwrap()) == mix);
+    assert!(unbase64(r["wav_base64"].as_str().unwrap()) == std::fs::read(&out).unwrap());
+
+    // 방이 없는 명세는 recording이 null
+    let (status, r) = server.post_json(
+        "/api/render",
+        &format!(r#"{{"spec": {}}}"#, ignd_cli_default_spec()),
+    );
+    assert_eq!(status, 200);
+    assert!(r["recording"].is_null());
+}

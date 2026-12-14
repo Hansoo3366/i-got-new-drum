@@ -253,8 +253,9 @@ fn route(req: &Request, state: &State) -> Response {
         "/api/render" if post => api_render(req, state),
         "/api/preview-cache" if post => api_preview(req, state),
         "/api/tension-field" if post => api_tension_field(req),
+        "/api/room-presets" if get => api_room_presets(),
         "/" | "/index.html" | "/style.css" | "/app.js" | "/api/default" | "/api/render"
-        | "/api/preview-cache" | "/api/tension-field" => {
+        | "/api/preview-cache" | "/api/tension-field" | "/api/room-presets" => {
             Response::error(405, "이 경로는 다른 메서드를 씁니다")
         }
         _ => Response::error(404, "없는 경로입니다"),
@@ -301,7 +302,74 @@ struct Rendered {
     wav: Vec<u8>,
     pressure: Vec<f64>,
     stats: Value,
+    /// 방·마이크가 있을 때의 트랙(G4-3 듣기 선택)
+    recording: Value,
     elapsed_ms: f64,
+}
+
+/// 마이크 트랙과 믹스를 WAV(0 dBFS = 1000 Pa)로 담은 응답 항목
+fn recording_json(rec: &ignd_core::snare_render::Recording) -> Result<Value, String> {
+    use ignd_core::mic::FULL_SCALE_PA as MIC_FS;
+    let peak = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let mut tracks = Vec::new();
+    for ((id, x), d) in rec.tracks.iter().zip(&rec.diagnostics) {
+        tracks.push(json!({
+            "id": id,
+            "peak_pa": peak(x),
+            "diagnostics": d,
+            "wav_base64": base64(&crate::wav_bytes(x, peak(x), MIC_FS)?),
+        }));
+    }
+    let mix = match &rec.mix {
+        Some(x) => json!({
+            "peak_pa": peak(x),
+            "wav_base64": base64(&crate::wav_bytes(x, peak(x), MIC_FS)?),
+        }),
+        None => Value::Null,
+    };
+    let room = &rec.room;
+    Ok(json!({
+        "dimensions_m": room.dimensions_m,
+        "alpha": room.alpha,
+        "max_order": room.max_order,
+        "sabine_rt60_s": room.sabine_rt60_s(),
+        "eyring_rt60_s": room.eyring_rt60_s(),
+        "batter_center_m": rec.batter_center_m,
+        "resonant_center_m": rec.resonant_center_m,
+        "full_scale_pa": MIC_FS,
+        "tracks": tracks,
+        "mix": mix,
+    }))
+}
+
+/// 방 프리셋 목록(스튜디오의 선택 상자와 기본 치수). 면 순서는 `room::FACES`.
+fn api_room_presets() -> Response {
+    use ignd_core::room::{RoomPreset, RoomSpec, FACES};
+    let presets: Result<Vec<Value>, String> = RoomPreset::ALL
+        .iter()
+        .map(|p| {
+            let room = RoomSpec {
+                preset: Some(*p),
+                dimensions_m: None,
+                surfaces: None,
+                max_order: None,
+                air_absorption_np_per_m: None,
+            }
+            .resolve(true)?;
+            Ok(json!({
+                "name": p.name(),
+                "dimensions_m": room.dimensions_m,
+                "alpha": room.alpha,
+                "max_order": room.max_order,
+                "sabine_rt60_s": room.sabine_rt60_s(),
+                "eyring_rt60_s": room.eyring_rt60_s(),
+            }))
+        })
+        .collect();
+    match presets {
+        Ok(p) => Response::json(200, &json!({ "faces": FACES, "presets": p })),
+        Err(e) => Response::error(500, &e),
+    }
 }
 
 fn render_wav(spec: &SnareSpec) -> Result<Rendered, String> {
@@ -313,8 +381,13 @@ fn render_wav(spec: &SnareSpec) -> Result<Rendered, String> {
         FULL_SCALE_PA
     };
     let wav = crate::wav_bytes(&r.pressure_pa, r.stats.peak_pressure_pa, full_scale)?;
+    let recording = match &r.recording {
+        Some(rec) => recording_json(rec)?,
+        None => Value::Null,
+    };
     Ok(Rendered {
         wav,
+        recording,
         stats: serde_json::to_value(&r.stats).map_err(|e| e.to_string())?,
         pressure: r.pressure_pa,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1e3,
@@ -346,7 +419,7 @@ fn api_render(req: &Request, state: &State) -> Response {
         ),
         None => (
             snare_spec::approximations(&spec),
-            snare_spec::NOT_IMPLEMENTED.to_vec(),
+            snare_spec::not_implemented(&spec),
             Value::Null,
         ),
     };
@@ -360,14 +433,16 @@ fn api_render(req: &Request, state: &State) -> Response {
             "diagnosis": diagnose(&r.pressure, SAMPLE_RATE_HZ).ok(),
             "stats": r.stats,
             "preset": preset,
+            "recording": r.recording,
             "approximations": approximations,
             "not_implemented": not_implemented,
         }),
     )
 }
 
-/// 두 막의 장력장(G3 히트맵): draft 격자(48 kHz)에서 렌더와 같은 풀이로 구한 막 안 노드의 (x, y, T).
-/// 러그가 없는 막은 균일 장력이다. 프리셋 렌더는 96 kHz 격자라 노드가 더 촘촘하지만 같은 장력장을 쓴다.
+/// 두 막의 장력장(G3 히트맵): 받은 명세의 격자(`spec.params()`, 내부 샘플레이트는 quality를 따름:
+/// draft 48 kHz, production·프리셋 96 kHz)에서 렌더와 같은 풀이로 구한 막 안 노드의 (x, y, T).
+/// 러그가 없는 막은 균일 장력이다.
 fn api_tension_field(req: &Request) -> Response {
     let spec = match parse_spec(req) {
         Ok(s) => s,
@@ -410,6 +485,11 @@ pub fn preview_specs(
     for (pos_name, pos) in PREVIEW_POSITIONS {
         for (speed_name, speed) in PREVIEW_SPEEDS {
             let mut s = base.clone();
+            // 키 연주 캐시는 Dry만 쓴다(방·마이크 트랙은 패드 클릭 렌더에서 듣는다).
+            s.room = None;
+            s.microphones = None;
+            s.mix = None;
+            s.instrument.position_m = None;
             s.performance = vec![Event::Strike {
                 time_s: 0.0,
                 position_normalized: pos,

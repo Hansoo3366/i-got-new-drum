@@ -2905,3 +2905,35 @@ Ducceschi 등 2023 <https://dael.euracoustics.org/confs/fa2023/data/articles/000
   - 피크: top 180 Pa, bottom 223 Pa, room 19.9 Pa, mix 216 Pa.
   - room 마이크의 직접음 지연은 6.88 ms이고, RIR EDT 0.183 s, T20 0.188 s(Eyring 0.186 s).
 - **CrocellKit:** `reference-data/`에 없다. 실제 다중 마이크 녹음과의 비교는 하지 않았다.
+
+## G4-3: 스튜디오 방·마이크 평면도 (기능 확인, 사전 등록 수치 없음)
+
+- **서버(`serve.rs`):**
+  - `GET /api/room-presets`: 프리셋 4종(잔향 긴 순)의 치수, 6면 α, 반사 차수, Sabine/Eyring.
+  - `POST /api/render`: 방이 있으면 `recording`에 마이크 트랙·믹스 WAV(base64, 0 dBFS = 1000 Pa)와 진단을 넣는다. 방이 없으면 `null`.
+  - 프리뷰 캐시(키 연주)는 방·마이크를 빼고 Dry만 만든다.
+  - `api_tension_field` 주석을 실제 동작(`spec.params()`의 격자, quality에 따라 48/96 kHz)에 맞게 고쳤다.
+- **화면(`studio/`):** "방 안에서 가상 마이크로 녹음" 토글, 프리셋 선택, 치수 입력, 평면도 캔버스.
+  - 스네어와 마이크(top/bottom/room)를 끌어 옮긴다. top·bottom은 스네어를 따라가고, 축은 막 중심을 다시 겨눈다.
+  - 지향성 곡선(수평 입사 이득, 음의 로브는 점선), 선택한 마이크의 1차 벽 반사 경로, 마이크 표(지향성·높이·믹스 dB).
+  - 듣기: Dry / Mix / 마이크별. 마지막 렌더를 다시 듣기.
+  - 연구용 프리셋을 켜면 방이 꺼지고(설정은 보관), 방을 켜면 프리셋이 꺼진다(서버가 둘을 함께 받지 않음).
+  - 회색 중립 톤과 순수 HTML/CSS/JS를 유지했다.
+- **시험:** `serve_room_presets_and_mic_tracks`. 응답의 트랙·믹스·Dry WAV가 같은 명세의 CLI 파일과 바이트까지 같다.
+- **Chrome 확인(실제 마우스):**
+  - 스네어 드래그: (3.6, 3.0) → (2.028, 2.087). top·bottom이 따라오고, room 마이크 축이 다시 조준된다.
+  - room 마이크 드래그: (5.6, 4.3) → (6.853, 5.234).
+  - 프리셋 전환: practice_room으로 바꾸면 방 4 × 3.5 × 2.6, 스네어는 상대 위치 유지.
+  - 패드 클릭 렌더 2.61 s(practice_room, 피크 top 141.7 / bottom 281.2 / room 42.3 / mix 180.9 Pa).
+  - 듣기 라디오 room → mix 클릭으로 해당 트랙 재생(상태 줄 "듣기: room", "듣기: mix").
+  - 스크립트로 cathedral, anechoic, recording_studio를 차례로 렌더했고 셋 다 성공했다. 연구용 프리셋과 방의 상호 배제도 확인했다.
+  - 콘솔: 처음에 issue 1건("form field should have an id or name", 마이크 표 입력 9개). name을 붙인 뒤 다시 확인해 0건이었다.
+  - 화면 정리: top·bottom 라벨이 겹쳐 라벨을 스네어 중심 반대쪽에 두었고, 단위가 줄바꿈되어 치수를 둘째 줄로 옮겼다.
+  - 스크린샷: `target/g4_studio_room.png`(git 밖).
+
+## G4 마무리 확인
+
+- `cargo test --release --workspace`: 206 통과, 0 실패, 21 무시. 무시한 것은 긴 시험과 G4 불합격 기록용 2건(④ 프리셋 단조, ②(b) 실제 렌더 극성)이다.
+- `cargo clippy --workspace --all-targets --release -- -D warnings`와 `cargo fmt --all --check` 통과.
+- 비트 프로브 14줄이 `bits_4b`와 같고, CLI 33파일(골든 6 + examples 5의 WAV·manifest·stderr)이 G3 기준선(`4353d40`)과 바이트까지 같다.
+- 새 외부 크레이트 없음, `unsafe` 없음. `tests/gates/`와 기획서 v2.8은 바꾸지 않았다. 봉인 holdout은 열지 않았다.

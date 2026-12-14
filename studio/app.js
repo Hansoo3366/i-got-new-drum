@@ -1,5 +1,5 @@
-// ignd 패드 (G1.5 + G3). 빌드 도구 없는 순수 JS.
-// 서버 API: /api/default, /api/render, /api/preview-cache, /api/tension-field.
+// ignd 패드 (G1.5 + G3 + G4). 빌드 도구 없는 순수 JS.
+// 서버 API: /api/default, /api/render, /api/preview-cache, /api/tension-field, /api/room-presets.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -124,8 +124,9 @@ async function renderHit(position, speed) {
     const body = await res.json();
     if (res.status === 409) return; // 더 새 요청이 있음
     if (!res.ok) { setStatus(body.error, true); return; }
-    play(await decode(body.wav_base64));
-    setStatus(`렌더 ${(body.elapsed_ms / 1000).toFixed(2)} s (${s.render.quality}${body.preset ? ", 프리셋 " + body.preset.name : ""})`);
+    const [heard, buffer] = await keepTake(body);
+    play(buffer);
+    setStatus(`렌더 ${(body.elapsed_ms / 1000).toFixed(2)} s (${s.render.quality}${body.preset ? ", 프리셋 " + body.preset.name : ""}), 듣기: ${heard}`);
     showDiagnosis(body);
   } catch (e) {
     if (e.name !== "AbortError") setStatus(String(e), true);
@@ -657,6 +658,461 @@ $("lugEven").addEventListener("click", () => {
   applyControls();
 });
 
+// ---------- 공간·마이크 (G4) ----------
+// 평면도(위에서 본 x–y, y 위쪽). 명세의 room·microphones·mix·instrument.position_m을 직접 고친다.
+
+const roomCanvas = $("room");
+const rg = roomCanvas.getContext("2d");
+let roomPresets = null;   // /api/room-presets
+let savedRoom = null;     // 끈 동안 보관한 방 설정(다시 켜면 되살림)
+let selectedMic = 0;
+let drag = null;          // { kind: "snare" } | { kind: "mic", index }
+let roomGeom = null;      // { scale, ox, oy }
+let lastTake = null;      // 마지막 패드 렌더: { dry, mix, tracks: { id: AudioBuffer }, recording }
+let listen = "dry";       // "dry" | "mix" | 마이크 id
+const MIC_MARGIN = 0.05;  // 마이크를 벽에서 띄우는 거리 [m](서버 검사 0.01보다 넉넉히)
+const PATTERNS = { omni: "무지향(omni)", cardioid: "카디오이드", figure8: "8자(figure8)" };
+
+const round3 = (v) => Math.round(v * 1000) / 1000;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function presetInfo(name) {
+  return roomPresets ? roomPresets.presets.find((p) => p.name === name) : null;
+}
+
+function roomDims() {
+  const r = spec.room;
+  if (r.dimensions_m) return r.dimensions_m;
+  const p = presetInfo(r.preset);
+  return p ? p.dimensions_m : null;
+}
+
+function roomReady() {
+  return Boolean(spec.room && roomDims() && spec.instrument.position_m && spec.microphones);
+}
+
+const drumR = () => spec.instrument.diameter_m / 2;
+const batterC = () => spec.instrument.position_m;
+function resonantC() {
+  const p = spec.instrument.position_m;
+  return [p[0], p[1], p[2] - spec.instrument.depth_m];
+}
+const attached = (m) => m.id === "top" || m.id === "bottom";
+
+// 마이크 축이 막 중심을 겨누게 한다(bottom은 아랫막).
+function aim(m) {
+  const t = m.id === "bottom" ? resonantC() : batterC();
+  const d = [0, 1, 2].map((k) => t[k] - m.position_m[k]);
+  const n = Math.hypot(...d);
+  if (n > 1e-6) m.direction = d.map((v) => round3(v / n));
+}
+
+function defaultRoom() {
+  const p = presetInfo("recording_studio");
+  const dims = p ? [...p.dimensions_m] : [8, 6, 3.5];
+  const c = [round3(dims[0] * 0.45), round3(dims[1] * 0.5), 0.65];
+  const R = drumR(), D = spec.instrument.depth_m;
+  const at = (deg) => [round3(c[0] + 0.7 * R * Math.cos(deg * Math.PI / 180)), round3(c[1] + 0.7 * R * Math.sin(deg * Math.PI / 180))];
+  const [tx, ty] = at(35), [bx, by] = at(-35);
+  return {
+    room: { preset: "recording_studio", dimensions_m: dims },
+    microphones: [
+      { id: "top", position_m: [tx, ty, round3(c[2] + 0.06)], direction: [0, 0, -1], pattern: "cardioid" },
+      { id: "bottom", position_m: [bx, by, round3(c[2] - D - 0.06)], direction: [0, 0, 1], pattern: "cardioid" },
+      { id: "room", position_m: [round3(c[0] + 2.0), round3(c[1] + 1.3), 1.6], direction: [-1, 0, 0], pattern: "omni" },
+    ],
+    mix: { top: 0, bottom: -6, room: -3 },
+    position_m: c,
+  };
+}
+
+// 스네어를 방 안에, 마이크를 벽에서 띄워 넣는다. top·bottom은 스네어를 따라간다.
+function placeSnare(x, y, z) {
+  const dims = roomDims();
+  const R = drumR(), D = spec.instrument.depth_m, m = 0.02;
+  const c = spec.instrument.position_m;
+  const next = [
+    round3(clamp(x, R + m, dims[0] - R - m)),
+    round3(clamp(y, R + m, dims[1] - R - m)),
+    round3(clamp(z, D + m, dims[2] - m)),
+  ];
+  const delta = next.map((v, k) => v - c[k]);
+  spec.instrument.position_m = next;
+  for (const mic of spec.microphones) {
+    if (attached(mic)) mic.position_m = mic.position_m.map((v, k) => v + delta[k]);
+  }
+  fitMics();
+}
+
+function fitMics() {
+  const dims = roomDims();
+  for (const mic of spec.microphones) {
+    mic.position_m = mic.position_m.map((v, k) => round3(clamp(v, MIC_MARGIN, dims[k] - MIC_MARGIN)));
+    aim(mic);
+  }
+}
+
+function roomOn() {
+  const s = savedRoom || defaultRoom();
+  spec.room = s.room;
+  spec.microphones = s.microphones;
+  spec.mix = s.mix;
+  spec.instrument.position_m = s.position_m;
+  const c = spec.instrument.position_m;
+  placeSnare(c[0], c[1], c[2]);
+}
+
+function roomOff() {
+  if (spec.room) {
+    savedRoom = { room: spec.room, microphones: spec.microphones, mix: spec.mix, position_m: spec.instrument.position_m };
+  }
+  delete spec.room; delete spec.microphones; delete spec.mix; delete spec.instrument.position_m;
+}
+
+// 방 편집은 프리뷰 캐시(Dry 전용)와 장력장에 영향이 없다: 명세 글과 그림만 갱신한다.
+function roomChanged() {
+  $("specText").value = JSON.stringify(spec, null, 2);
+  drawRoom();
+  syncMicTable();
+}
+
+function roomSummary() {
+  const r = spec.room;
+  const dims = roomDims();
+  const p = r.preset ? presetInfo(r.preset) : null;
+  const take = lastTake && lastTake.recording;
+  let text = `${dims.map((v) => v.toFixed(1)).join(" × ")} m`;
+  if (take) {
+    const eyr = take.eyring_rt60_s, sab = take.sabine_rt60_s;
+    text += `. 마지막 렌더의 방: Sabine ${sab.toFixed(2)} s, Eyring ${eyr.toFixed(2)} s, 반사 차수 ${take.max_order}`;
+    const peaks = take.tracks.map((t) => `${t.id} ${t.peak_pa.toFixed(1)} Pa`).join(", ");
+    text += `. 트랙 피크: ${peaks}${take.mix ? `, mix ${take.mix.peak_pa.toFixed(1)} Pa` : ""}`;
+  } else if (p) {
+    text += `. 프리셋 기본 치수에서 Sabine ${p.sabine_rt60_s.toFixed(2)} s, Eyring ${p.eyring_rt60_s.toFixed(2)} s, 반사 차수 ${p.max_order}`;
+  }
+  return text + ".";
+}
+
+function micGain(pattern, c) {
+  if (pattern === "cardioid") return 0.5 * (1 + c);
+  if (pattern === "figure8") return c;
+  return 1;
+}
+
+function drawPolar(mic, px, py, color) {
+  const n = Math.hypot(...mic.direction) || 1;
+  const a = mic.direction.map((v) => v / n);
+  const Rp = 26;
+  for (const sign of [1, -1]) {
+    rg.beginPath();
+    let any = false;
+    for (let k = 0; k <= 96; k++) {
+      const phi = (2 * Math.PI * k) / 96;
+      const gval = sign * micGain(mic.pattern, a[0] * Math.cos(phi) + a[1] * Math.sin(phi));
+      const r = Rp * Math.max(0, gval);
+      if (gval > 1e-3) any = true;
+      const x = px + r * Math.cos(phi), y = py - r * Math.sin(phi);
+      if (k === 0) rg.moveTo(x, y); else rg.lineTo(x, y);
+    }
+    if (!any) continue;
+    rg.setLineDash(sign > 0 ? [] : [3, 3]);
+    rg.strokeStyle = color; rg.lineWidth = 1.5; rg.stroke();
+  }
+  rg.setLineDash([]);
+  // 축(수평 투영)
+  rg.beginPath(); rg.moveTo(px, py); rg.lineTo(px + Rp * a[0], py - Rp * a[1]);
+  rg.strokeStyle = color; rg.lineWidth = 2; rg.stroke();
+}
+
+function drawPaths(mic, P) {
+  const [X, Y] = roomDims();
+  const s = batterC(), m = mic.position_m;
+  const images = [[-s[0], s[1]], [2 * X - s[0], s[1]], [s[0], -s[1]], [s[0], 2 * Y - s[1]]];
+  const walls = [[0, 0], [0, X], [1, 0], [1, Y]];
+  rg.strokeStyle = "rgba(95, 102, 112, 0.7)"; rg.lineWidth = 1; rg.setLineDash([4, 3]);
+  images.forEach((im, i) => {
+    const [axis, at] = walls[i];
+    const t = (at - im[axis]) / (m[axis] - im[axis]);
+    const hit = [im[0] + t * (m[0] - im[0]), im[1] + t * (m[1] - im[1])];
+    rg.beginPath(); rg.moveTo(...P(s[0], s[1])); rg.lineTo(...P(hit[0], hit[1])); rg.lineTo(...P(m[0], m[1])); rg.stroke();
+  });
+  rg.setLineDash([]);
+  rg.strokeStyle = "rgba(31, 29, 26, 0.55)"; rg.lineWidth = 1;
+  rg.beginPath(); rg.moveTo(...P(s[0], s[1])); rg.lineTo(...P(m[0], m[1])); rg.stroke();
+}
+
+function drawRoom() {
+  const w = roomCanvas.width, h = roomCanvas.height, pad = 22;
+  rg.clearRect(0, 0, w, h);
+  roomGeom = null;
+  if (!spec || !spec.room) return;
+  if (!roomReady()) {
+    rg.fillStyle = "#5f6670"; rg.font = "13px -apple-system, system-ui, sans-serif";
+    rg.fillText("명세의 방 설정이 완전하지 않습니다(서버가 검사합니다)", 12, 24);
+    return;
+  }
+  const [X, Y] = roomDims();
+  const scale = Math.min((w - 2 * pad) / X, (h - 2 * pad) / Y);
+  const ox = (w - X * scale) / 2, oy = (h + Y * scale) / 2;
+  roomGeom = { scale, ox, oy };
+  const P = (x, y) => [ox + x * scale, oy - y * scale];
+  rg.fillStyle = "#f4f6f8"; rg.fillRect(ox, oy - Y * scale, X * scale, Y * scale);
+  // 격자(1 m, 큰 방은 5 m)
+  const step = Math.max(X, Y) > 30 ? 5 : 1;
+  rg.strokeStyle = "rgba(31, 29, 26, 0.07)"; rg.lineWidth = 1;
+  for (let x = step; x < X; x += step) { rg.beginPath(); rg.moveTo(...P(x, 0)); rg.lineTo(...P(x, Y)); rg.stroke(); }
+  for (let y = step; y < Y; y += step) { rg.beginPath(); rg.moveTo(...P(0, y)); rg.lineTo(...P(X, y)); rg.stroke(); }
+  rg.strokeStyle = "#5f6670"; rg.lineWidth = 3; rg.strokeRect(ox, oy - Y * scale, X * scale, Y * scale);
+  rg.fillStyle = "#5f6670"; rg.font = "11px -apple-system, system-ui, sans-serif";
+  rg.textAlign = "left"; rg.textBaseline = "alphabetic";
+  rg.fillText(`격자 ${step} m`, ox + 4, oy - 4);
+  const sel = spec.microphones[selectedMic];
+  if ($("roomPaths").checked && sel) drawPaths(sel, P);
+  // 스네어(와이어는 x 방향)
+  const c = batterC();
+  const [cx, cy] = P(c[0], c[1]);
+  const rpx = Math.max(drumR() * scale, 6);
+  rg.fillStyle = "#e3e7eb"; rg.beginPath(); rg.arc(cx, cy, rpx, 0, 2 * Math.PI); rg.fill();
+  rg.strokeStyle = drag && drag.kind === "snare" ? "#b4441f" : "#8a8378"; rg.lineWidth = 2; rg.stroke();
+  rg.strokeStyle = "rgba(60, 55, 50, 0.4)"; rg.lineWidth = 1;
+  rg.beginPath(); rg.moveTo(cx - 0.8 * rpx, cy); rg.lineTo(cx + 0.8 * rpx, cy); rg.stroke();
+  // 마이크
+  spec.microphones.forEach((mic, i) => {
+    const [mx, my] = P(mic.position_m[0], mic.position_m[1]);
+    const color = i === selectedMic ? "#b4441f" : "rgba(31, 29, 26, 0.75)";
+    drawPolar(mic, mx, my, color);
+    rg.fillStyle = color; rg.beginPath(); rg.arc(mx, my, 4.5, 0, 2 * Math.PI); rg.fill();
+    rg.strokeStyle = "#ffffff"; rg.lineWidth = 1.5; rg.stroke();
+    // 라벨은 스네어 중심에서 먼 쪽에 둔다(top·bottom이 겹치지 않게)
+    let ux = mx - cx, uy = my - cy;
+    const un = Math.hypot(ux, uy);
+    if (un < 1) { ux = 1; uy = 0; } else { ux /= un; uy /= un; }
+    rg.fillStyle = "#1f1d1a"; rg.font = "12px -apple-system, system-ui, sans-serif";
+    rg.textAlign = ux >= 0 ? "left" : "right"; rg.textBaseline = "middle";
+    rg.fillText(mic.id, mx + 14 * ux, my + 14 * uy);
+  });
+}
+
+function roomPoint(ev) {
+  const rect = roomCanvas.getBoundingClientRect();
+  const s = roomCanvas.width / rect.width;
+  const px = (ev.clientX - rect.left) * s, py = (ev.clientY - rect.top) * s;
+  return { px, py, x: (px - roomGeom.ox) / roomGeom.scale, y: (roomGeom.oy - py) / roomGeom.scale };
+}
+
+roomCanvas.addEventListener("pointerdown", (ev) => {
+  if (!roomGeom || !roomReady()) return;
+  const p = roomPoint(ev);
+  const toPx = (q) => Math.hypot(roomGeom.ox + q[0] * roomGeom.scale - p.px, roomGeom.oy - q[1] * roomGeom.scale - p.py);
+  let best = -1, bd = 9;
+  spec.microphones.forEach((m, i) => {
+    const d = toPx(m.position_m) - (i === selectedMic ? 1 : 0);
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (best >= 0) {
+    drag = { kind: "mic", index: best };
+    selectedMic = best;
+  } else if (toPx(batterC()) <= Math.max(drumR() * roomGeom.scale, 8)) {
+    drag = { kind: "snare" };
+  } else {
+    return;
+  }
+  roomCanvas.setPointerCapture(ev.pointerId);
+  drawRoom(); syncMicTable();
+});
+
+roomCanvas.addEventListener("pointermove", (ev) => {
+  if (!drag || !roomGeom) return;
+  const p = roomPoint(ev);
+  if (drag.kind === "snare") {
+    placeSnare(p.x, p.y, batterC()[2]);
+  } else {
+    const mic = spec.microphones[drag.index];
+    mic.position_m = [p.x, p.y, mic.position_m[2]];
+    fitMics();
+  }
+  drawRoom();
+});
+
+function endDrag() {
+  if (!drag) return;
+  drag = null;
+  roomChanged();
+}
+roomCanvas.addEventListener("pointerup", endDrag);
+roomCanvas.addEventListener("pointercancel", endDrag);
+
+function syncMicTable() {
+  const tbody = $("micTable").tBodies[0];
+  if (!spec.room || !spec.microphones) { tbody.replaceChildren(); return; }
+  // 입력 중인 칸은 다시 만들지 않는다
+  if (tbody.contains(document.activeElement) && tbody.rows.length === spec.microphones.length) {
+    [...tbody.rows].forEach((tr, i) => tr.classList.toggle("selected", i === selectedMic));
+    return;
+  }
+  const rows = spec.microphones.map((mic, i) => {
+    const tr = document.createElement("tr");
+    tr.classList.toggle("selected", i === selectedMic);
+    const name = document.createElement("td");
+    name.textContent = mic.id;
+    const pat = document.createElement("select");
+    pat.name = `pattern-${mic.id}`;
+    pat.setAttribute("aria-label", `${mic.id} 지향성`);
+    for (const [v, label] of Object.entries(PATTERNS)) pat.append(new Option(label, v, false, v === mic.pattern));
+    pat.addEventListener("change", () => { mic.pattern = pat.value; selectedMic = i; roomChanged(); });
+    const z = document.createElement("input");
+    z.type = "number"; z.step = "0.01"; z.value = mic.position_m[2]; z.name = `height-${mic.id}`;
+    z.setAttribute("aria-label", `${mic.id} 높이 [m]`);
+    z.addEventListener("change", () => {
+      const v = Number(z.value);
+      if (!Number.isFinite(v)) return;
+      mic.position_m[2] = v; fitMics(); selectedMic = i;
+      z.blur(); roomChanged();
+    });
+    const db = document.createElement("input");
+    db.type = "number"; db.step = "1"; db.min = "-60"; db.max = "24";
+    db.placeholder = "빠짐"; db.name = `mix-${mic.id}`;
+    db.value = spec.mix && mic.id in spec.mix ? spec.mix[mic.id] : "";
+    db.setAttribute("aria-label", `${mic.id} 믹스 이득 [dB], 비우면 믹스에서 뺌`);
+    db.addEventListener("change", () => {
+      spec.mix = spec.mix || {};
+      if (db.value === "") delete spec.mix[mic.id];
+      else spec.mix[mic.id] = Number(db.value);
+      if (!Object.keys(spec.mix).length) delete spec.mix;
+      db.blur(); roomChanged(); syncTrackPick();
+    });
+    const cells = [name, pat, z, db].map((el) => {
+      if (el.tagName === "TD") return el;
+      const td = document.createElement("td"); td.append(el); return td;
+    });
+    tr.append(...cells);
+    tr.addEventListener("pointerdown", () => { if (selectedMic !== i) { selectedMic = i; drawRoom(); [...tbody.rows].forEach((r, k) => r.classList.toggle("selected", k === i)); } });
+    return tr;
+  });
+  tbody.replaceChildren(...rows);
+  $("roomInfo").textContent = roomSummary();
+}
+
+function trackChoices() {
+  const out = [["dry", "Dry (축상 1 m)"]];
+  if (spec.room && spec.mix) out.push(["mix", "Mix"]);
+  if (spec.room && spec.microphones) for (const m of spec.microphones) out.push([m.id, m.id]);
+  return out;
+}
+
+function syncTrackPick() {
+  const box = $("trackPick");
+  const choices = trackChoices();
+  if (!choices.some(([v]) => v === listen)) listen = "dry";
+  const legend = document.createElement("legend");
+  legend.textContent = "듣기 (패드 렌더와 다시 듣기)";
+  const labels = choices.map(([v, text]) => {
+    const label = document.createElement("label");
+    const r = document.createElement("input");
+    r.type = "radio"; r.name = "track"; r.value = v; r.checked = v === listen;
+    r.addEventListener("change", () => { listen = v; replay(); });
+    label.append(r, " ", text);
+    return label;
+  });
+  box.replaceChildren(legend, ...labels);
+}
+
+function pickTrack() {
+  if (!lastTake) return null;
+  if (listen === "mix" && lastTake.mix) return ["mix", lastTake.mix];
+  if (lastTake.tracks[listen]) return [listen, lastTake.tracks[listen]];
+  return ["dry", lastTake.dry];
+}
+
+function replay() {
+  const t = pickTrack();
+  if (!t) { setStatus("아직 렌더한 소리가 없습니다. 패드를 클릭하세요"); return; }
+  play(t[1]);
+  setStatus(`듣기: ${t[0]}${t[0] !== listen ? ` (${listen} 트랙이 마지막 렌더에 없어 Dry)` : ""}`);
+}
+
+async function keepTake(body) {
+  const rec = body.recording;
+  const ids = rec ? rec.tracks.map((t) => t.id) : [];
+  const buffers = await Promise.all([
+    decode(body.wav_base64),
+    rec && rec.mix ? decode(rec.mix.wav_base64) : null,
+    ...(rec ? rec.tracks.map((t) => decode(t.wav_base64)) : []),
+  ]);
+  const tracks = {};
+  ids.forEach((id, i) => { tracks[id] = buffers[2 + i]; });
+  lastTake = { dry: buffers[0], mix: buffers[1], tracks, recording: rec };
+  if (spec.room) $("roomInfo").textContent = roomSummary();
+  return pickTrack();
+}
+
+function syncRoomPanel() {
+  const on = Boolean(spec.room);
+  $("roomOn").checked = on;
+  $("roomPanel").hidden = !on;
+  syncTrackPick();
+  if (!on) return;
+  const sel = $("roomPreset");
+  const names = roomPresets ? roomPresets.presets.map((p) => p.name) : [];
+  const opts = names.map((n) => new Option(n, n));
+  if (!spec.room.preset) opts.unshift(new Option("(명세의 면 설정)", ""));
+  sel.replaceChildren(...opts);
+  sel.value = spec.room.preset || "";
+  const dims = roomDims();
+  ["roomX", "roomY", "roomZ"].forEach((id, k) => { $(id).value = dims ? dims[k] : ""; });
+  if (spec.microphones && selectedMic >= spec.microphones.length) selectedMic = 0;
+  syncMicTable();
+  drawRoom();
+  $("roomInfo").textContent = roomReady() ? roomSummary() : "명세의 방 설정이 완전하지 않습니다";
+}
+
+$("roomPreset").addEventListener("change", () => {
+  const p = presetInfo($("roomPreset").value);
+  if (!p || !roomReady()) return;
+  const old = roomDims();
+  const frac = (q) => [q[0] / old[0], q[1] / old[1]];
+  // 스네어와 떨어진 마이크는 방 안의 상대 위치를 지킨다
+  const loose = spec.microphones.filter((m) => !attached(m)).map((m) => [m, frac(m.position_m)]);
+  const fs = frac(batterC());
+  spec.room = { preset: p.name, dimensions_m: [...p.dimensions_m] };
+  for (const [m, f] of loose) { m.position_m[0] = f[0] * p.dimensions_m[0]; m.position_m[1] = f[1] * p.dimensions_m[1]; }
+  placeSnare(fs[0] * p.dimensions_m[0], fs[1] * p.dimensions_m[1], batterC()[2]);
+  lastTake = lastTake && { ...lastTake, recording: null };
+  syncRoomPanel();
+  roomChanged();
+});
+
+["roomX", "roomY", "roomZ"].forEach((id, k) => {
+  $(id).addEventListener("change", () => {
+    const v = Number($(id).value);
+    if (!Number.isFinite(v) || !roomReady()) return;
+    spec.room.dimensions_m = [...roomDims()];
+    spec.room.dimensions_m[k] = v;
+    const c = batterC();
+    placeSnare(c[0], c[1], c[2]);
+    roomChanged();
+  });
+});
+
+$("roomOn").addEventListener("change", () => {
+  if ($("roomOn").checked) { $("preset").checked = false; roomOn(); } else roomOff();
+  applyControls();
+});
+$("preset").addEventListener("change", () => {
+  if ($("preset").checked && spec.room) roomOff();
+});
+$("roomPaths").addEventListener("change", drawRoom);
+$("replay").addEventListener("click", () => { ctx(); replay(); });
+
+async function loadRoomPresets() {
+  try {
+    const res = await fetch("/api/room-presets");
+    roomPresets = await res.json();
+  } catch (e) {
+    roomPresets = null;
+  }
+}
+
 // ---------- 설정 ----------
 
 function syncControls() {
@@ -671,6 +1127,7 @@ function syncControls() {
   $("unhinged").checked = spec.mode === "unhinged";
   $("specText").value = JSON.stringify(spec, null, 2);
   syncLugs();
+  syncRoomPanel();
   scheduleField();
   drawPad();
 }
@@ -738,6 +1195,7 @@ $("load").addEventListener("click", () => {
 
 async function init() {
   try {
+    await loadRoomPresets();
     spec = await (await fetch("/api/default")).json();
     syncControls();
     setStatus("패드를 클릭하거나 F/J/G/H를 누르세요");

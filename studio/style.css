@@ -199,3 +199,35 @@ select {
 .keymap td:nth-child(2) { text-align: left; }
 .keymap button { padding: 2px 10px; font-size: 13px; margin-left: 4px; }
 .keymap .capturing { color: var(--accent); font-weight: 600; }
+
+.room-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; font-size: 13px; }
+.room-row label { display: inline-flex; align-items: center; gap: 4px; }
+.room-row input[type="number"] { width: 64px; }
+.room-row .unit { color: var(--muted); }
+
+input[type="number"] {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+#room {
+  width: 100%;
+  max-width: 440px;
+  aspect-ratio: 4 / 3;
+  display: block;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  touch-action: none;
+}
+
+.mics { margin-top: 8px; }
+.mics th { text-align: left; font-weight: 600; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.mics td { text-align: left; }
+.mics td input[type="number"] { width: 70px; }
+.mics tr.selected td:first-child { color: var(--accent); font-weight: 600; }

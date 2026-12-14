@@ -2,7 +2,7 @@
 
 스네어 드럼의 구조와 물성, 타격을 숫자로 적으면 물리 모델이 소리를 계산하는 오프라인 렌더러입니다. 샘플을 쓰지 않습니다. Rust로 썼고, 취미이자 연구 프로젝트입니다.
 
-## 지금 상태 (2026-12-02)
+## 지금 상태 (2026-12-14)
 
 **소리는 아직 스네어라고 할 수 없습니다.** 물리 구현은 동작하고 시험을 통과하지만, 소리는 미해결 연구 항목입니다.
 
@@ -23,7 +23,8 @@
 | G1.5 | 로컬 패드(`ignd serve`) | 초경량 판 구현됨(클릭 패드, 키 연주, 프리뷰 캐시, 진단 표시). 게이트 판정은 아직 |
 | G2 | 보정, A/B 비교기 | 계측 합격선 동결(2026-12-14), 데이터 3분할(봉인 holdout 15). 0라운드: 기본 경로·프리셋 모두 불합격. 1라운드(윗막 장력 변조): 불합격, 롤백. 2라운드(와이어 자중 처짐): 불합격, 롤백 |
 | G3 | AI 튜닝 루프, 8러그 장력 | 8러그 비균일 장력장(`lug_tensions_n_per_m`), `ignd hill-climb`(Guard 1·2·5 자동 기각), `AGENTS.md`, 스튜디오 8러그·히트맵·키맵 UI. 게이트 판정은 아직 |
-| G4 이후 | 공간·마이크, 풀 킷 | 시작 전 |
+| G4 | 공간·마이크 | 직육면체 방 ISM RIR(프리셋 4종, 독립 오라클과 일치), 가상 마이크(omni·cardioid·figure8, 막별 점 음원, `out.<id>.wav`·`out.mix.wav`), 스튜디오 평면도. 등록 시험 2건 불합격(anechoic 감쇠 정의 불가, 실제 렌더 극성 기준), log에 기록. 실제 다중 마이크 녹음(CrocellKit)이 없어 녹음과의 비교는 아직 |
+| G5 이후 | 풀 킷 | 시작 전 |
 
 전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
 
@@ -57,6 +58,20 @@ cargo build --release
 - `compare <target> <reference>`는 두 신호를 각자의 2% 온셋에서 잘라 공통 길이로 맞추고, RMS를 1로 맞춘 뒤 지표 차(target − reference)를 냅니다.
 - 계측 합격선: `tests/gates/g2_thresholds.json`(동결됨). 범위 판정의 [p05, p95]는 `tests/gates/g2_split.json`의 보정셋 35파일에서 잰 값입니다.
 
+### 방과 가상 마이크 (G4)
+
+```sh
+./target/release/ignd render examples/snare_room_studio.json -o target/studio.wav
+# target/studio.wav(Dry), studio.top.wav, studio.bottom.wav, studio.room.wav, studio.mix.wav, studio.manifest.json
+```
+
+- 명세에 선택 필드 `room`, `microphones`, `mix`, `instrument.position_m`(윗막 중심, 방 좌표 [m], z 위)을 넣습니다. 없으면 기존 출력과 바이트까지 같습니다.
+  - `room`: `preset`(`anechoic`, `recording_studio`, `practice_room`, `cathedral`), `dimensions_m`, `surfaces`(6면 `west/east/south/north/floor/ceiling` 또는 `walls/floor/ceiling`, 값은 흡음률 α 또는 재질 이름), `max_order`, `air_absorption_np_per_m`.
+  - `microphones[]`: `id`(영숫자·`_`·`-` 1–32자, `mix` 금지), `position_m`, `direction`, `pattern`(`omni`, `cardioid`, `figure8`).
+  - `mix`: 마이크 id → 이득 [dB](−60–24).
+- 방은 Image Source Method(Allen & Berkley)로 지정 차수까지 계산합니다. 두 막은 각자 중심의 점 음원이고, 마이크 지향성은 이미지마다 들어오는 방향으로 적용합니다. 후기 잔향·산란·대역별 흡음과 마이크 주파수 응답은 없습니다(manifest 근사 목록).
+- 마이크 트랙은 0 dBFS = 1000 Pa이고 Dry와 같은 길이입니다(그 뒤의 잔향은 자름). manifest `recording`에 방(Sabine/Eyring), 음원 좌표, 트랙별 거리·직접음 지연·RIR 감쇠가 있습니다.
+
 ### 자동 튜닝 (`hill-climb`)
 
 ```sh
@@ -77,6 +92,10 @@ cargo build --release
 - 127.0.0.1에만 열립니다. 다른 Host 헤더는 403, JSON이 아닌 POST는 415로 거절합니다. 화면 파일(`studio/`)은 바이너리에 들어 있습니다.
 - 화면: 원형 패드를 클릭하면 그 자리를 칩니다(세기 약 1 / 중 5 / 강 10 m/s). 윗막·아랫막 장력, 스트레이너, 연구용 프리셋, `--unhinged`를 바꿀 수 있고, 진단 값과 명세 JSON(복사·불러오기)이 보입니다.
 - 8러그(G3): 막(윗막·아랫막)을 고르고 "러그마다 따로 조이기"를 켜면 러그 8개를 슬라이더로 따로 바꿉니다. 막의 장력 슬라이더는 8러그를 같은 비로 옮깁니다. 히트맵은 서버가 렌더와 같은 풀이로 구한 장력장이고, 칸에 마우스를 올리면 그 자리 값이 보입니다.
+- 공간·마이크(G4): "방 안에서 가상 마이크로 녹음"을 켜면 방 평면도가 나옵니다. 방 프리셋과 치수를 고르고, 스네어와 마이크(top/bottom/room)를 끌어 옮깁니다.
+  - top·bottom 마이크는 스네어를 따라가고, 마이크 축은 끌 때마다 막 중심(bottom은 아랫막)을 겨눕니다. 마이크 표에서 지향성, 높이, 믹스 이득을 바꿉니다.
+  - 지향성 곡선은 수평으로 들어오는 소리의 이득이고, 점선은 극성이 반대인 쪽입니다. 선택한 마이크로 가는 1차 벽 반사 경로를 겹쳐 볼 수 있습니다.
+  - "듣기"에서 Dry, Mix, 마이크별 트랙을 고르면 마지막 패드 렌더의 그 트랙을 재생합니다. 키 연주(프리뷰 캐시)는 Dry만 씁니다.
 - 키(물리 키 위치 `event.code`): 기본은 F/J 중앙, G/H 가장자리, Shift를 누른 채 강타, Alt를 누른 채 약타, S 스트레이너 켜기/끄기입니다.
   - "키맵"에서 프리셋을 고릅니다. 기본(Alt 약타)과 KeyZ 고스트(Z를 누른 채 약타) 두 가지입니다.
   - 키마다 바꾸기·삭제·추가를 할 수 있고, `keymap.json`으로 내보내기·가져오기·기본값 복원을 합니다. 키맵은 브라우저 localStorage에 남습니다.
@@ -88,9 +107,10 @@ cargo build --release
   | 요청 | 하는 일 |
   |---|---|
   | `GET /api/default` | 기본 명세 |
-  | `POST /api/render` | 명세 또는 `{"spec", "unhinged"}`를 받아 WAV(base64), 진단, 통계, 근사 목록을 줍니다 |
+  | `POST /api/render` | 명세 또는 `{"spec", "unhinged"}`를 받아 WAV(base64), 진단, 통계, 근사 목록을 줍니다. 방이 있으면 `recording`에 마이크 트랙·믹스 WAV가 들어갑니다 |
   | `POST /api/preview-cache` | 6타 프리뷰 |
-  | `POST /api/tension-field` | 두 막의 장력장(draft 격자의 막 안 노드 `[x, y, T]`, 최소·최대) |
+  | `POST /api/tension-field` | 두 막의 장력장(명세의 격자에서 막 안 노드 `[x, y, T]`, 최소·최대) |
+  | `GET /api/room-presets` | 방 프리셋 4종의 치수, 6면 흡음률, 반사 차수, Sabine/Eyring |
 
   - 잘못된 입력은 400 JSON입니다.
   - 같은 종류의 요청이 밀리면 오래된 요청은 409로 버립니다. 이미 돌기 시작한 솔버는 끝까지 돕니다.
@@ -205,7 +225,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 191 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace          # 206 통과, 긴 시험·불합격 기록용 21건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 

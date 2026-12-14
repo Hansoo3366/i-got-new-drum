@@ -42,6 +42,34 @@
     <div class="buttons">
       <button type="button" id="lugEven">러그를 평균으로</button>
     </div>
+
+    <h2>공간·마이크</h2>
+    <label class="toggle"><input type="checkbox" id="roomOn"> 방 안에서 가상 마이크로 녹음</label>
+    <div id="roomPanel" hidden>
+      <div class="room-row">
+        <label>방 <select id="roomPreset" aria-label="방 프리셋"></select></label>
+      </div>
+      <div class="room-row">
+        <label>가로 <input type="number" id="roomX" min="2" max="100" step="0.1" aria-label="방 가로 x [m]"></label>
+        <label>세로 <input type="number" id="roomY" min="2" max="100" step="0.1" aria-label="방 세로 y [m]"></label>
+        <label>높이 <input type="number" id="roomZ" min="2" max="100" step="0.1" aria-label="방 높이 z [m]"></label>
+        <span class="unit">m</span>
+      </div>
+      <canvas id="room" width="440" height="330" aria-label="방 평면도. 스네어와 마이크를 끌어 옮깁니다"></canvas>
+      <p class="heat-info" id="roomInfo"></p>
+      <label class="toggle"><input type="checkbox" id="roomPaths"> 선택한 마이크로 가는 1차 벽 반사 경로(윗막 음원, 바닥·천장 제외)</label>
+      <table class="mics" id="micTable" aria-label="마이크">
+        <thead><tr><th>마이크</th><th>지향성</th><th>높이 [m]</th><th>믹스 [dB]</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="heat-info">스네어와 마이크를 끌어 옮깁니다. top·bottom 마이크는 스네어를 따라가고, 마이크 축은 끌 때마다 막 중심(bottom은 아랫막)을 겨눕니다. 지향성 곡선은 수평으로 들어오는 소리의 이득이고, 점선은 극성이 반대인 쪽입니다.</p>
+      <fieldset id="trackPick">
+        <legend>듣기</legend>
+      </fieldset>
+      <div class="buttons">
+        <button type="button" id="replay">마지막 렌더 다시 듣기</button>
+      </div>
+    </div>
   </section>
 
   <section class="controls">

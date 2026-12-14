@@ -66,6 +66,8 @@ cargo build --release
 - **명세:** `tests/golden/*.spec.json`, `examples/*.json`을 보세요.
   - 8러그 비균일 장력은 막마다 `"lug_tensions_n_per_m": [8개]`로 줍니다. 러그 m은 각도 2πm/8이고, x축(와이어 방향)에서 시작합니다.
   - 이때 `tension_n_per_m`은 8러그 평균과 같아야 합니다.
+  - 방·마이크(G4)는 선택 필드 `room`, `microphones`, `mix`, `instrument.position_m`입니다. 예: `examples/snare_room_studio.json`. 트랙은 `out.<id>.wav`, 믹스는 `out.mix.wav`입니다.
+  - 마이크 트랙은 Dry가 아닙니다. G2 계측 합격선과 hill-climb 지표는 Dry(`out.wav`)로 잽니다. 마이크·방을 바꿔 점수를 얻는 것은 측정 조건 변경입니다(3절).
 - **시험:** `cargo test --release --workspace`, `cargo clippy --workspace --all-targets --release -- -D warnings`, `cargo fmt --all --check`.
 
 ### `ignd hill-climb`
