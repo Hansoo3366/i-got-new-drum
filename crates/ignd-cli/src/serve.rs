@@ -252,8 +252,11 @@ fn route(req: &Request, state: &State) -> Response {
         "/api/default" if get => Response::text("application/json; charset=utf-8", DEFAULT_SPEC),
         "/api/render" if post => api_render(req, state),
         "/api/preview-cache" if post => api_preview(req, state),
+        "/api/tension-field" if post => api_tension_field(req),
         "/" | "/index.html" | "/style.css" | "/app.js" | "/api/default" | "/api/render"
-        | "/api/preview-cache" => Response::error(405, "이 경로는 다른 메서드를 씁니다"),
+        | "/api/preview-cache" | "/api/tension-field" => {
+            Response::error(405, "이 경로는 다른 메서드를 씁니다")
+        }
         _ => Response::error(404, "없는 경로입니다"),
     }
 }
@@ -361,6 +364,39 @@ fn api_render(req: &Request, state: &State) -> Response {
             "not_implemented": not_implemented,
         }),
     )
+}
+
+/// 두 막의 장력장(G3 히트맵): draft 격자(48 kHz)에서 렌더와 같은 풀이로 구한 막 안 노드의 (x, y, T).
+/// 러그가 없는 막은 균일 장력이다. 프리셋 렌더는 96 kHz 격자라 노드가 더 촘촘하지만 같은 장력장을 쓴다.
+fn api_tension_field(req: &Request) -> Response {
+    let spec = match parse_spec(req) {
+        Ok(s) => s,
+        Err(e) => return Response::error(400, &e),
+    };
+    let p = spec.params();
+    let head = |batter: bool| -> Result<Value, String> {
+        let points = ignd_core::snare::tension_field(&p, batter)?;
+        let (lo, hi) = points
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.2), b.max(q.2)));
+        let h = &if batter {
+            &spec.instrument.batter
+        } else {
+            &spec.instrument.resonant
+        };
+        Ok(json!({
+            "radius_m": p.radius_m,
+            "tension_n_per_m": h.tension_n_per_m,
+            "lug_tensions_n_per_m": h.lug_tensions_n_per_m,
+            "min": lo,
+            "max": hi,
+            "points": points.iter().map(|q| [q.0, q.1, q.2]).collect::<Vec<_>>(),
+        }))
+    };
+    match (head(true), head(false)) {
+        (Ok(b), Ok(r)) => Response::json(200, &json!({ "batter": b, "resonant": r })),
+        (Err(e), _) | (_, Err(e)) => Response::error(400, &e),
+    }
 }
 
 /// 같은 악기로 위치 2 × 세기 3의 0.4 s draft 단타 여섯 개를 만든다. 프리셋(production 전용)은 받지 않는다.

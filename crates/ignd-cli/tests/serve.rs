@@ -249,3 +249,50 @@ fn serve_drops_superseded_render_requests() {
     });
     assert_eq!(statuses, [409, 409, 200]);
 }
+
+/// G3-3: 장력장 API. 균일 막은 상수, 러그 막은 최대원리 안에서 러그 0 쪽이 가장 높고, 평균이 안 맞으면 400.
+#[test]
+fn serve_tension_field_for_the_heatmap() {
+    let server = Server::start();
+    let mut spec: serde_json::Value = serde_json::from_str(ignd_cli_default_spec()).unwrap();
+    let lugs = [
+        3600.0, 3000.0, 3000.0, 3000.0, 3000.0, 3000.0, 3000.0, 3000.0,
+    ];
+    spec["instrument"]["batter"]["lug_tensions_n_per_m"] = serde_json::json!(lugs);
+    spec["instrument"]["batter"]["tension_n_per_m"] = 3075.0.into();
+    let (status, v) = server.post_json(
+        "/api/tension-field",
+        &serde_json::json!({ "spec": spec }).to_string(),
+    );
+    assert_eq!(status, 200, "{v}");
+    let r = &v["resonant"];
+    assert_eq!(r["min"], 3000.0);
+    assert_eq!(r["max"], 3000.0);
+    let b = &v["batter"];
+    let pts = b["points"].as_array().unwrap();
+    assert!(pts.len() > 1000);
+    let (lo, hi) = (b["min"].as_f64().unwrap(), b["max"].as_f64().unwrap());
+    assert!(lo >= 3000.0 * (1.0 - 1e-9) && hi <= 3600.0 * (1.0 + 1e-9) && hi > lo);
+    // 가장 높은 노드는 러그 0(+x) 쪽 가장자리
+    let top = pts
+        .iter()
+        .max_by(|a, b| a[2].as_f64().unwrap().total_cmp(&b[2].as_f64().unwrap()))
+        .unwrap();
+    assert!(
+        top[0].as_f64().unwrap() > 0.15 && top[1].as_f64().unwrap().abs() < 0.02,
+        "{top:?}"
+    );
+    spec["instrument"]["batter"]["tension_n_per_m"] = 3000.0.into();
+    let (status, v) = server.post_json(
+        "/api/tension-field",
+        &serde_json::json!({ "spec": spec }).to_string(),
+    );
+    assert_eq!(status, 400);
+    assert!(v["error"].as_str().unwrap().contains("8러그 평균"));
+    let (status, _) = server.request("GET", "/api/tension-field", &[], "");
+    assert_eq!(status, 405);
+}
+
+fn ignd_cli_default_spec() -> &'static str {
+    r#"{"schema_version":"0.2-g1","mode":"realistic","instrument":{"id":"s","type":"membrane.snare","diameter_m":0.3556,"depth_m":0.1397,"batter":{"tension_n_per_m":3000.0,"area_density_kg_m2":0.353},"resonant":{"tension_n_per_m":3000.0,"area_density_kg_m2":0.106},"strainer":{"engaged":true,"wire_count":20,"wire_tension_n":5.0,"wire_density_kg_m":0.003,"wire_length_m":0.33,"preload_m":0.0}},"performance":[{"time_s":0.0,"type":"strike","position_normalized":[0.0,0.3],"speed_m_s":5.0}],"render":{"sample_rate_hz":48000,"duration_s":0.6,"quality":"draft"}}"#
+}

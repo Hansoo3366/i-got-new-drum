@@ -22,7 +22,7 @@
 | G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 클릭 Guard는 첫 설계가 실패해 다시 등록한 기준으로 통과. 와이어의 마찰은 없음. 소리는 연구 중 |
 | G1.5 | 로컬 패드(`ignd serve`) | 초경량 판 구현됨(클릭 패드, 키 연주, 프리뷰 캐시, 진단 표시). 게이트 판정은 아직 |
 | G2 | 보정, A/B 비교기 | 계측 합격선 동결(2026-12-14), 데이터 3분할(봉인 holdout 15). 0라운드: 기본 경로·프리셋 모두 불합격. 1라운드(윗막 장력 변조): 불합격, 롤백. 2라운드(와이어 자중 처짐): 불합격, 롤백 |
-| G3 | AI 튜닝 루프, 8러그 장력 | 8러그 비균일 장력장(`lug_tensions_n_per_m`), `ignd hill-climb`(Guard 1·2·5 자동 기각), `AGENTS.md`. 게이트 판정은 아직 |
+| G3 | AI 튜닝 루프, 8러그 장력 | 8러그 비균일 장력장(`lug_tensions_n_per_m`), `ignd hill-climb`(Guard 1·2·5 자동 기각), `AGENTS.md`, 스튜디오 8러그·히트맵·키맵 UI. 게이트 판정은 아직 |
 | G4 이후 | 공간·마이크, 풀 킷 | 시작 전 |
 
 전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
@@ -76,7 +76,11 @@ cargo build --release
 
 - 127.0.0.1에만 열립니다. 다른 Host 헤더는 403, JSON이 아닌 POST는 415로 거절합니다. 화면 파일(`studio/`)은 바이너리에 들어 있습니다.
 - 화면: 원형 패드를 클릭하면 그 자리를 칩니다(세기 약 1 / 중 5 / 강 10 m/s). 윗막·아랫막 장력, 스트레이너, 연구용 프리셋, `--unhinged`를 바꿀 수 있고, 진단 값과 명세 JSON(복사·불러오기)이 보입니다.
-- 키(물리 키 위치 `event.code`): F/J 중앙, G/H 가장자리, Shift를 누른 채 강타, Alt나 Z를 누른 채 약타, S 스트레이너 켜기/끄기.
+- 8러그(G3): 막(윗막·아랫막)을 고르고 "러그마다 따로 조이기"를 켜면 러그 8개를 슬라이더로 따로 바꿉니다. 막의 장력 슬라이더는 8러그를 같은 비로 옮깁니다. 히트맵은 서버가 렌더와 같은 풀이로 구한 장력장이고, 칸에 마우스를 올리면 그 자리 값이 보입니다.
+- 키(물리 키 위치 `event.code`): 기본은 F/J 중앙, G/H 가장자리, Shift를 누른 채 강타, Alt를 누른 채 약타, S 스트레이너 켜기/끄기입니다.
+  - "키맵"에서 프리셋을 고릅니다. 기본(Alt 약타)과 KeyZ 고스트(Z를 누른 채 약타) 두 가지입니다.
+  - 키마다 바꾸기·삭제·추가를 할 수 있고, `keymap.json`으로 내보내기·가져오기·기본값 복원을 합니다. 키맵은 브라우저 localStorage에 남습니다.
+  - `keymap.json` 형식: `{"version": 1, "name": "...", "bindings": [{"code": "KeyF", "action": "center"}, ...]}`. `action`은 `center`, `edge`, `hard`, `soft`, `strainer`입니다. 모르는 필드, 같은 키 두 번, 모르는 동작은 거부합니다.
   - 키 연주는 프리뷰 캐시를 바로 재생합니다. 캐시는 중앙·가장자리 × 약·중·강 6타이고, 각 0.4 s draft입니다.
   - **프리뷰는 단축 근사입니다.** 개발 머신에서 6타가 6스레드로 약 1.1–1.4 s 걸립니다. 패드 클릭 한 번(0.6 s draft)은 약 1.6 s입니다.
 - API:
@@ -86,6 +90,7 @@ cargo build --release
   | `GET /api/default` | 기본 명세 |
   | `POST /api/render` | 명세 또는 `{"spec", "unhinged"}`를 받아 WAV(base64), 진단, 통계, 근사 목록을 줍니다 |
   | `POST /api/preview-cache` | 6타 프리뷰 |
+  | `POST /api/tension-field` | 두 막의 장력장(draft 격자의 막 안 노드 `[x, y, T]`, 최소·최대) |
 
   - 잘못된 입력은 400 JSON입니다.
   - 같은 종류의 요청이 밀리면 오래된 요청은 409로 버립니다. 이미 돌기 시작한 솔버는 끝까지 돕니다.
@@ -200,7 +205,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 173 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace          # 191 통과, 긴 시험 19건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 
