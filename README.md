@@ -20,7 +20,9 @@
 | G0 | 단일 막, `render`·`diagnose` | 구현됨(기준 출력과 시험 있음) |
 | G0.5 | 솔버 비교 | 2D FDTD를 메인 솔버로 채택. 단일 스레드 프리뷰 예산(2 s)은 불합격이고 기획서 12절의 fallback으로 정함 |
 | G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 클릭 Guard는 첫 설계가 실패해 다시 등록한 기준으로 통과. 와이어의 마찰은 없음. 소리는 연구 중 |
-| G1.5 이후 | 패드 UI, 보정, 공간·마이크, 풀 킷 | 시작 전 |
+| G1.5 | 로컬 패드(`ignd serve`) | 초경량 판 구현됨(클릭 패드, 키 연주, 프리뷰 캐시, 진단 표시). 게이트 판정은 아직 |
+| G2 | 보정, A/B 비교기 | 기반만: `diagnose` G2 지표, `compare`, 합격선 스키마 초안(동결 전) |
+| G3 이후 | 공간·마이크, 풀 킷 | 시작 전 |
 
 전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
 
@@ -53,6 +55,29 @@ cargo build --release
   - G2 지표는 피크의 2%에 처음 닿는 곳부터 잽니다. 100 ms(Q1은 60 ms)보다 짧으면 `null`입니다.
 - `compare <target> <reference>`는 두 신호를 각자의 2% 온셋에서 잘라 공통 길이로 맞추고, RMS를 1로 맞춘 뒤 지표 차(target − reference)를 냅니다.
 - 계측 합격선의 스키마 초안: `tests/gates/g2_thresholds.json`(아직 동결 전).
+
+### 로컬 패드 (`serve`)
+
+```sh
+./target/release/ignd serve            # http://127.0.0.1:7878/
+./target/release/ignd serve --port 0   # 빈 포트(첫 줄에 주소를 찍음)
+```
+
+- 127.0.0.1에만 열립니다. 다른 Host 헤더는 403, JSON이 아닌 POST는 415로 거절합니다. 화면 파일(`studio/`)은 바이너리에 들어 있습니다.
+- 화면: 원형 패드를 클릭하면 그 자리를 칩니다(세기 약 1 / 중 5 / 강 10 m/s). 윗막·아랫막 장력, 스트레이너, 연구용 프리셋, `--unhinged`를 바꿀 수 있고, 진단 값과 명세 JSON(복사·불러오기)이 보입니다.
+- 키(물리 키 위치 `event.code`): F/J 중앙, G/H 가장자리, Shift를 누른 채 강타, Alt나 Z를 누른 채 약타, S 스트레이너 켜기/끄기.
+  - 키 연주는 프리뷰 캐시를 바로 재생합니다. 캐시는 중앙·가장자리 × 약·중·강 6타이고, 각 0.4 s draft입니다.
+  - **프리뷰는 단축 근사입니다.** 개발 머신에서 6타가 6스레드로 약 1.1–1.4 s 걸립니다. 패드 클릭 한 번(0.6 s draft)은 약 1.6 s입니다.
+- API:
+
+  | 요청 | 하는 일 |
+  |---|---|
+  | `GET /api/default` | 기본 명세 |
+  | `POST /api/render` | 명세 또는 `{"spec", "unhinged"}`를 받아 WAV(base64), 진단, 통계, 근사 목록을 줍니다 |
+  | `POST /api/preview-cache` | 6타 프리뷰 |
+
+  - 잘못된 입력은 400 JSON입니다.
+  - 같은 종류의 요청이 밀리면 오래된 요청은 409로 버립니다. 이미 돌기 시작한 솔버는 끝까지 돕니다.
 
 입력은 JSON 하나입니다.
 
@@ -151,7 +176,8 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 | 경로 | 내용 |
 |---|---|
 | `crates/ignd-core` | 물리 엔진(막, 와이어, 충돌, 공기, 방사, 연주) |
-| `crates/ignd-cli` | `ignd` 실행 파일, `examples/`에 실험 실행기 |
+| `crates/ignd-cli` | `ignd` 실행 파일(`serve.rs`는 로컬 패드 서버), `examples/`에 실험 실행기 |
+| `studio/` | 로컬 패드 화면(HTML/CSS/JS, 빌드 도구 없음, 바이너리에 내장) |
 | `examples/` | 입력 JSON 예제 |
 | `experiments/` | 연구 기록, 판정 도구(`tools/`), 검토 문서(`notes/`) |
 | `tests/golden` | 기준 출력 |
@@ -163,7 +189,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 162 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace          # 169 통과, 긴 시험 19건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 

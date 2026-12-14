@@ -1,0 +1,251 @@
+//! `ignd serve` 종단 시험: 127.0.0.1:0에 실제 서버를 띄우고 표준 라이브러리 TCP로 요청한다.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Server {
+    fn start() -> Server {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ignd"))
+            .args(["serve", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port = line
+            .split("127.0.0.1:")
+            .nth(1)
+            .and_then(|s| s.split('/').next())
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("포트를 못 읽음: {line}"));
+        Server { child, port }
+    }
+
+    /// (상태, 본문)
+    fn request(&self, method: &str, path: &str, headers: &[&str], body: &str) -> (u16, Vec<u8>) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\n");
+        if !headers.iter().any(|h| h.starts_with("Host:")) {
+            req += &format!("Host: 127.0.0.1:{}\r\n", self.port);
+        }
+        for h in headers {
+            req += &format!("{h}\r\n");
+        }
+        req += &format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        s.write_all(req.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, raw[split + 4..].to_vec())
+    }
+
+    fn post_json(&self, path: &str, body: &str) -> (u16, serde_json::Value) {
+        let (status, b) = self.request("POST", path, &["Content-Type: application/json"], body);
+        (status, serde_json::from_slice(&b).unwrap())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn unbase64(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => panic!("base64 아님"),
+    };
+    let mut out = Vec::new();
+    for chunk in s.as_bytes().chunks(4) {
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        let n = chunk
+            .iter()
+            .map(|&c| if c == b'=' { 0 } else { u32::from(val(c)) })
+            .fold(0u32, |a, v| (a << 6) | v);
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - pad]);
+    }
+    out
+}
+
+#[test]
+fn serve_static_files_and_guards() {
+    let srv = Server::start();
+    let (st, body) = srv.request("GET", "/", &[], "");
+    assert_eq!(st, 200);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("<canvas id=\"pad\"") && html.contains("단축 근사(draft)"));
+    assert_eq!(srv.request("GET", "/app.js", &[], "").0, 200);
+    assert_eq!(srv.request("GET", "/style.css", &[], "").0, 200);
+    assert_eq!(srv.request("GET", "/nope", &[], "").0, 404);
+    assert_eq!(srv.request("GET", "/api/render", &[], "").0, 405);
+    // 다른 Host(DNS 리바인딩)와 JSON이 아닌 POST는 거절
+    assert_eq!(srv.request("GET", "/", &["Host: evil.example"], "").0, 403);
+    let (st, _) = srv.request("POST", "/api/render", &["Content-Type: text/plain"], "{}");
+    assert_eq!(st, 415);
+    let (st, _) = srv.request("GET", "/", &[&format!("Host: localhost:{}", srv.port)], "");
+    assert_eq!(st, 200);
+}
+
+#[test]
+fn serve_renders_the_default_spec_like_the_cli() {
+    let srv = Server::start();
+    let (st, body) = srv.request("GET", "/api/default", &[], "");
+    assert_eq!(st, 200);
+    let spec = String::from_utf8(body).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    assert_eq!(parsed["instrument"]["type"], "membrane.snare");
+    let (st, r) = srv.post_json("/api/render", &spec);
+    assert_eq!(st, 200, "{r}");
+    let wav = unbase64(r["wav_base64"].as_str().unwrap());
+    assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+    let d = &r["diagnosis"];
+    for k in [
+        "f01_hz",
+        "spectral_centroid_hz",
+        "crest_factor",
+        "hf_drop_db",
+        "envelope_roughness",
+    ] {
+        assert!(d[k].as_f64().is_some(), "{k}: {d}");
+    }
+    assert!(r["stats"]["wire_contacts"].as_u64().unwrap() > 0);
+    assert!(!r["approximations"].as_array().unwrap().is_empty());
+    // CLI `ignd render`와 바이트까지 같다
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (spec_path, out) = (
+        dir.join("serve_default.json"),
+        dir.join("serve_default.wav"),
+    );
+    std::fs::write(&spec_path, &spec).unwrap();
+    let cli = Command::new(env!("CARGO_BIN_EXE_ignd"))
+        .args([
+            "render",
+            spec_path.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    assert!(
+        std::fs::read(&out).unwrap() == wav,
+        "serve와 CLI의 WAV가 다릅니다"
+    );
+    // {spec, unhinged} 형식도 받는다
+    let wrapped = format!("{{\"spec\": {spec}, \"unhinged\": false}}");
+    assert_eq!(srv.post_json("/api/render", &wrapped).0, 200);
+}
+
+#[test]
+fn serve_rejects_bad_input_with_400_json() {
+    let srv = Server::start();
+    let (st, r) = srv.post_json("/api/render", "{bad");
+    assert_eq!(st, 400);
+    assert!(r["error"].as_str().unwrap().contains("JSON"));
+    let (_, b) = srv.request("GET", "/api/default", &[], "");
+    let mut spec: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    spec["instrument"]["batter"]["tension_n_per_m"] = 1e6.into();
+    let (st, r) = srv.post_json("/api/render", &spec.to_string());
+    assert_eq!(st, 400);
+    assert!(r["error"].as_str().unwrap().contains("tension"), "{r}");
+    // 프리뷰 캐시도 같은 검증으로 400, 프리셋(production 전용)은 프리뷰를 만들지 않는다
+    let (st, r) = srv.post_json("/api/preview-cache", &spec.to_string());
+    assert_eq!(st, 400, "{r}");
+    spec["render"]["preset"] = "research_close_mic".into();
+    spec["render"]["quality"] = "production".into();
+    spec["instrument"]["batter"]["tension_n_per_m"] = 3000.0.into();
+    let (st, r) = srv.post_json("/api/preview-cache", &spec.to_string());
+    assert_eq!(st, 400);
+    assert!(r["error"].as_str().unwrap().contains("프리셋"), "{r}");
+}
+
+/// 프리뷰 캐시: 중앙/가장자리 × 약/중/강 여섯 타가 오고, 병렬로 계산해도 단타 렌더와 바이트가 같다.
+#[test]
+fn serve_preview_cache_returns_six_deterministic_hits() {
+    let srv = Server::start();
+    let (_, b) = srv.request("GET", "/api/default", &[], "");
+    let spec = String::from_utf8(b).unwrap();
+    let (st, r) = srv.post_json("/api/preview-cache", &spec);
+    assert_eq!(st, 200, "{r}");
+    let hits = r["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 6);
+    let elapsed = r["elapsed_ms"].as_f64().unwrap();
+    println!("프리뷰 캐시 6타: {elapsed:.0} ms, 스레드 {}", r["workers"]);
+    assert!(elapsed > 0.0 && r["notice"].as_str().unwrap().contains("draft"));
+    let mut seen = Vec::new();
+    for h in hits {
+        assert!(h["error"].is_null(), "{h}");
+        let wav = unbase64(h["wav_base64"].as_str().unwrap());
+        assert_eq!(&wav[..4], b"RIFF");
+        seen.push(format!(
+            "{}/{}",
+            h["position"].as_str().unwrap(),
+            h["strength"].as_str().unwrap()
+        ));
+    }
+    for want in [
+        "center/soft",
+        "center/mid",
+        "center/hard",
+        "edge/soft",
+        "edge/mid",
+        "edge/hard",
+    ] {
+        assert!(seen.iter().any(|s| s == want), "{want}");
+    }
+    // 가장자리·강타 하나를 단타 렌더와 비교(작업 단위 병렬이 결정론을 깨지 않음)
+    let edge_hard = hits
+        .iter()
+        .find(|h| h["position"] == "edge" && h["strength"] == "hard")
+        .unwrap();
+    let mut single: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    single["performance"] = serde_json::json!([{
+        "time_s": 0.0, "type": "strike",
+        "position_normalized": edge_hard["position_normalized"], "speed_m_s": edge_hard["speed_m_s"]
+    }]);
+    single["render"]["duration_s"] = 0.4.into();
+    let (st, one) = srv.post_json("/api/render", &single.to_string());
+    assert_eq!(st, 200);
+    assert_eq!(one["wav_base64"], edge_hard["wav_base64"]);
+}
+
+/// 세대 번호: 앞 요청이 계산하는 동안 두 요청이 더 오면, 기다리던 요청은 계산 없이 409로 버려지고
+/// 계산을 마친 첫 요청도 더 새 요청이 있어 409, 마지막 요청만 200이다.
+#[test]
+fn serve_drops_superseded_render_requests() {
+    let srv = Server::start();
+    let (_, b) = srv.request("GET", "/api/default", &[], "");
+    let spec = String::from_utf8(b).unwrap();
+    let statuses: Vec<u16> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..3)
+            .map(|i| {
+                let (srv, spec) = (&srv, &spec);
+                s.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150 * i));
+                    srv.post_json("/api/render", spec).0
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(statuses, [409, 409, 200]);
+}

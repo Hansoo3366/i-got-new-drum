@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ignd 패드 (G1.5)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>ignd 패드</h1>
+  <p class="notice" id="notice">프리뷰는 단축 근사(draft)입니다. 0.4 s, 내부 48 kHz(고역 에일리어싱이 남음). 패드 클릭은 아래 설정 그대로 렌더합니다.</p>
+</header>
+<main>
+  <section class="pad-area">
+    <canvas id="pad" width="420" height="420" aria-label="드럼 패드. 클릭한 자리를 칩니다"></canvas>
+    <div class="status">
+      <span id="status">준비 중…</span>
+      <span id="latency">출력 지연: 소리를 한 번 내면 표시됩니다</span>
+    </div>
+    <div class="keys">
+      <p><kbd>F</kbd>/<kbd>J</kbd> 중앙, <kbd>G</kbd>/<kbd>H</kbd> 가장자리. <kbd>Shift</kbd>를 누른 채 치면 강타, <kbd>Alt</kbd>나 <kbd>Z</kbd>를 누른 채 치면 약타. <kbd>S</kbd>는 스트레이너 켜기/끄기.</p>
+      <p>키 연주는 프리뷰 캐시(중앙·가장자리 × 약·중·강)를 바로 재생합니다.</p>
+    </div>
+  </section>
+
+  <section class="controls">
+    <h2>악기</h2>
+    <label>윗막 장력 <output id="batterOut"></output> N/m
+      <input type="range" id="batter" min="1500" max="6000" step="10">
+    </label>
+    <label>아랫막 장력 <output id="resonantOut"></output> N/m
+      <input type="range" id="resonant" min="1500" max="6000" step="10">
+    </label>
+    <label class="toggle"><input type="checkbox" id="strainer"> 스트레이너 ON</label>
+    <label class="toggle"><input type="checkbox" id="preset"> 연구용 프리셋 (research_close_mic, production, 한 타 약 12초)</label>
+    <label class="toggle"><input type="checkbox" id="unhinged"> --unhinged (물성·치수 제한 해제)</label>
+    <fieldset>
+      <legend>패드 클릭 세기</legend>
+      <label><input type="radio" name="speed" value="1"> 약 1 m/s</label>
+      <label><input type="radio" name="speed" value="5" checked> 중 5 m/s</label>
+      <label><input type="radio" name="speed" value="10"> 강 10 m/s</label>
+    </fieldset>
+    <p class="preview" id="preview">프리뷰 캐시: 아직 없음</p>
+
+    <h2>진단 (마지막 패드 렌더)</h2>
+    <table id="diag"><tbody><tr><td>아직 렌더하지 않았습니다</td></tr></tbody></table>
+    <details>
+      <summary>근사 목록</summary>
+      <ul id="approx"></ul>
+    </details>
+
+    <h2>명세 JSON</h2>
+    <textarea id="specText" rows="12" spellcheck="false"></textarea>
+    <div class="buttons">
+      <button type="button" id="copy">복사</button>
+      <button type="button" id="load">불러오기</button>
+    </div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

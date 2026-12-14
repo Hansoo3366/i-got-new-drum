@@ -10,8 +10,10 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod serve;
+
 const USAGE: &str =
-    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav> [--channel <n>]\n  ignd compare <target.wav> <reference.wav> [--channel <n>] [--reference-channel <n>]\n\nWAV: 16/24/32비트 정수 PCM, 32비트 float PCM. 여러 채널이면 --channel(0부터)로 고릅니다.";
+    "사용법:\n  ignd render <spec.json> -o <out.wav> [--unhinged]\n  ignd diagnose <in.wav> [--channel <n>]\n  ignd compare <target.wav> <reference.wav> [--channel <n>] [--reference-channel <n>]\n  ignd serve [--port <port>]   (127.0.0.1만, 기본 7878, 0이면 빈 포트)\n\nWAV: 16/24/32비트 정수 PCM, 32비트 float PCM. 여러 채널이면 --channel(0부터)로 고릅니다.";
 const PCM24_MAX: f64 = 8_388_607.0;
 
 fn main() -> ExitCode {
@@ -27,6 +29,7 @@ fn main() -> ExitCode {
         }
         ["compare", a, b, rest @ ..] => options(rest, &["--channel", "--reference-channel"])
             .and_then(|o| cmd_compare(Path::new(a), Path::new(b), o[0], o[1].or(o[0]))),
+        ["serve", rest @ ..] => serve_port(rest).and_then(serve::run),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -150,6 +153,12 @@ fn write_preset(
 }
 
 fn write_wav(pressure: &[f64], peak: f64, full_scale: f64, out: &Path) -> Result<(), String> {
+    let bytes = wav_bytes(pressure, peak, full_scale)?;
+    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// 48 kHz 24비트 모노 WAV 바이트(채널 마스크는 중앙 전면). `render`와 `serve`가 같이 쓴다.
+pub(crate) fn wav_bytes(pressure: &[f64], peak: f64, full_scale: f64) -> Result<Vec<u8>, String> {
     // 클리핑된 파일을 조용히 남기지 않는다.
     if peak > full_scale {
         return Err(format!(
@@ -162,7 +171,7 @@ fn write_wav(pressure: &[f64], peak: f64, full_scale: f64, out: &Path) -> Result
         bits_per_sample: 24,
         sample_format: hound::SampleFormat::Int,
     };
-    let wav_err = |e: hound::Error| format!("{}: {e}", out.display());
+    let wav_err = |e: hound::Error| e.to_string();
     let mut bytes = Vec::new();
     let mut writer =
         hound::WavWriter::new(std::io::Cursor::new(&mut bytes), wav_spec).map_err(wav_err)?;
@@ -172,7 +181,7 @@ fn write_wav(pressure: &[f64], peak: f64, full_scale: f64, out: &Path) -> Result
     }
     writer.finalize().map_err(wav_err)?;
     set_mono_channel_mask(&mut bytes)?;
-    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))
+    Ok(bytes)
 }
 
 fn write_manifest(manifest: &serde_json::Value, out: &Path) -> Result<(), String> {
@@ -230,6 +239,14 @@ fn set_mono_channel_mask(bytes: &mut [u8]) -> Result<(), String> {
 /// out.wav → out.manifest.json
 fn manifest_path(wav: &Path) -> PathBuf {
     wav.with_extension("manifest.json")
+}
+
+fn serve_port(rest: &[&str]) -> Result<u16, String> {
+    match rest {
+        [] => Ok(serve::DEFAULT_PORT),
+        ["--port", p] => p.parse().map_err(|_| format!("포트 번호가 아닙니다: {p}")),
+        _ => Err(USAGE.into()),
+    }
 }
 
 /// `--이름 <n>` 쌍만 받는다. 순서는 `names`를 따른다.

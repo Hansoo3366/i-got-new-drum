@@ -96,7 +96,17 @@ fn bad_input_fails_without_writing_wav() {
         assert!(!r.status.success(), "{name}");
         assert!(!out.exists(), "{name}");
     }
-    assert!(!ignd(&["serve"]).status.success());
+    // serve는 구현됐다(tests/serve.rs). 잘못된 포트·옵션은 서버를 띄우지 않고 실패한다.
+    for bad in [
+        &["serve", "--port", "abc"][..],
+        &["serve", "--port", "70000"],
+        &["serve", "--port"],
+        &["serve", "--bogus"],
+    ] {
+        let r = ignd(bad);
+        assert!(!r.status.success(), "{bad:?}");
+    }
+    assert!(!ignd(&["serv"]).status.success());
 }
 
 const SNARE: &str = "../../tests/golden/snare_roll.spec.json";
