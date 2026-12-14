@@ -2761,3 +2761,109 @@ Ducceschi 등 2023 <https://dael.euracoustics.org/confs/fa2023/data/articles/000
 - clippy `-D warnings`, `fmt --check`: 통과.
 - 비트 프로브 14줄이 Stage 4B 기준과 같다.
 - CLI 33파일(골든 6 + examples 5의 WAV·manifest·stderr)이 0f4f604 코드의 출력과 바이트까지 같다.
+
+## G4-1: Spatial Engine — 직육면체 ISM RIR (사전 등록, 구현 전)
+
+- **요청(t2g):** `room.rs`(기획서 8절 SP-01~04)에 직육면체 공간, 6면 또는 벽/바닥/천장 흡음률·재질, 프리셋 anechoic/recording_studio/practice_room/cathedral을 만든다.
+  - 결정론적 Image Source Method(Allen & Berkley): 직접음 + 지정 차수 반사 + 부표본 분수 지연 + 공기 흡수·벽 반사 계수 + 선형 컨볼루션.
+  - RT60/EDT 진단을 함께 낸다.
+- **모델(등록):**
+  - **이미지:** 축마다 정수 k의 이미지 좌표 x_k = kL + (k 짝수면 x_s, 홀수면 L − x_s). 벽 x=0/x=L 반사 횟수는 k ≥ 0이면 (⌊k/2⌋, ⌈k/2⌉), k < 0이면 (⌈|k|/2⌉, ⌊|k|/2⌋)다. 차수 = |k_x| + |k_y| + |k_z| ≤ N이고, 순서는 k_x, k_y, k_z 오름차순으로 고정한다.
+  - **진폭:** Π β_면^횟수 · g(입사 방향) · exp(−a r) / (4π r). β = √(1 − α)는 각도 무관 압력 반사 계수다.
+    - a는 공기 흡수 [Np/m]이다. 기본값은 ISO 9613-1의 20 °C·50 %RH·1 kHz 값 4.66 dB/km에서 a = 4.66e-3/8.686이다. 광대역 단일값 근사이고, 주파수 의존은 구현하지 않는다(근사 목록에 적음).
+  - **분수 지연:** 이미지마다 μ = r/c·fs. 탭 n(|n − μ| ≤ L, L = 16)에 sinc(n − μ)·½(1 + cos(π(n − μ)/L))를 쓴다. RIR 배열은 앞에 L + 1 칸(lead)을 두어 비인과 꼬리를 자르지 않는다.
+  - c = 343.2 m/s(기존 `SOUND_SPEED`), fs = 48 kHz.
+  - 재질 흡음률은 단일 대역 대표값이다(내가 정한 값이며 측정 DB가 아니다). 대역별 흡음, 산란, 후기 잔향 확산 근사는 이번에 하지 않는다(SP-04 일부, SP-05).
+  - **컨볼루션:** 0을 채운 FFT 선형 컨볼루션(`analysis::fft`).
+  - **감쇠 진단:** 슈뢰더 역적분 EDC.
+    - EDT = (0 ~ −10 dB 선형 회귀 기울기로 −60 dB까지 걸리는 시간).
+    - RT60 = T20(−5 ~ −25 dB 회귀 × 3).
+    - 해석값 Sabine 0.161V/(Σ S_i α_i), Eyring −0.161V/(S ln(1 − ᾱ))을 함께 적는다.
+- **시험(등록):**
+  1. **직접음:** 차수 0, 음원 (2, 3, 1.5), 마이크 (5, 4, 1.2), 거리 d.
+     - (a) RIR이 A·창 sinc(n − d·fs/c)와 모든 탭에서 1e-12·A 안으로 같다. A = exp(−a d)/(4π d).
+     - (b) RIR의 합(직류 이득)이 A의 ±2 % 안이다.
+     - (c) 같은 방향으로 거리를 2배로 하면 진폭비가 (d₁/d₂)·exp(−a(d₂ − d₁))와 1e-12 상대 안이다.
+  2. **1차 6벽 반사:** 6면의 α가 모두 다른 방, 차수 1.
+     - 이미지가 정확히 7개(직접 1 + 벽 6)다.
+     - 각 지연이 거울상 거리 d_k/c와 1e-12 s 안이다.
+     - 각 진폭이 √(1 − α_k)·exp(−a d_k)/(4π d_k)와 1e-12 상대 안이다.
+     - RIR이 7개 창 sinc의 합과 1e-12·max 안으로 같다.
+  3. **anechoic:** 프리셋(α = 1) 차수 N의 RIR이 차수 0 RIR과 모든 탭에서 정확히 같다(차 0). 직접음 창 밖의 에너지가 정확히 0이다.
+  4. **프리셋 단조:** 프리셋 기본 치수·재질·차수, 기준 배치(음원 (0.3, 0.4, 0.35)·치수, 마이크 (0.6, 0.55, 0.45)·치수)에서 측정 EDT와 RT60(T20)이 cathedral > practice_room > recording_studio > anechoic로 엄격히 감소한다. Sabine·Eyring 값과 측정값을 함께 기록한다(측정이 차수 절단으로 짧아지는 것은 판정하지 않고 기록만 한다).
+  5. **독립 오라클:** Pyroomacoustics가 설치되어 있지 않다(`ModuleNotFoundError`). 그래서 `experiments/tools/ism_oracle.py`(numpy, `python3 -I`)를 Allen & Berkley의 (p, m) 표기로 따로 구현한다.
+     - 6면 α가 다른 방, 차수 ≤ 3, 같은 배치에서 이미지 수가 같아야 한다.
+     - (지연, 진폭) 쌍이 지연 순 정렬 뒤 지연 |Δ| ≤ 1e-12 s, 진폭 상대 ≤ 1e-12다.
+     - RIR 표본이 1e-12·max 안이다.
+     - Sabine/Eyring 값이 1e-12 상대 안이다.
+
+## G4-2: Recording Engine — 가상 마이크 (사전 등록, 구현 전)
+
+- **명세(선택 필드, serde default + skip_serializing_if):**
+  - `instrument.position_m` = 윗막 중심 [x, y, z](방 좌표, z 위).
+  - `room`: `preset`, `dimensions_m`, `surfaces`, `max_order`, `air_absorption_np_per_m`.
+  - `microphones[]`: `id`, `position_m`, `direction`, `pattern` omni|cardioid|figure8.
+  - `mix`: 마이크별 dB 이득.
+  - room이 있으면 microphones(1개 이상)와 position이 있어야 하고, 반대로 microphones나 mix는 room 없이 쓰지 못한다. 연구용 프리셋과 함께 쓰는 것도 거부한다.
+- **모델(등록):**
+  - **음원 두 개:** 윗막은 중심 (x, y, z)의 점 음원, 아랫막은 (x, y, z − depth)의 점 음원이다.
+    - 음원 신호는 기존 Dry 경로의 막별 축상 기여다. 윗막은 `batter_pressure`(기준 거리 1 m, 바깥면 쪽이라 부호 그대로)를 쓴다.
+    - 아랫막은 `resonant_pressure`(기준 거리 1 + depth)이다. 이것은 안쪽 면(위쪽)에서 잰 값이므로 바깥면(아래쪽) 음원에는 부호를 뒤집어 쓴다.
+    - 무지향 점 음원 근사다. 헤드 크기에 따른 지향성, 근거리장, 쉘 회절, 막 사이 음향 단락은 무시한다(근사 목록에 적음).
+  - **마이크 트랙:** Σ_막 Σ_이미지 β·g(θ)·exp(−a r)·(R_ref/r)·s_막(t − (r − R_ref)/c).
+    - θ는 마이크 축 방향과, 마이크에서 이미지 음원을 향한 단위 벡터 사이의 각이다.
+    - g는 omni 1, cardioid (1 + cos θ)/2, figure8 cos θ다.
+    - 음수 지연(마이크가 기준 거리보다 가까움)은 신호 전체를 알고 있으므로 비인과 컨볼루션으로 처리한다.
+  - **출력:**
+    - 트랙 길이는 Dry와 같고, 렌더 길이 뒤의 잔향은 자른다(manifest에 기록).
+    - 0 dBFS = 1000 Pa(근접 마이크용, 기존 프리셋과 같음)이고, 넘으면 오류다.
+- **시험(등록):**
+  1. **지향성:** anechoic, 음원 하나, 마이크 거리 고정, 축을 θ = 0 … 180°(15° 간격)로 돌린다. 직접음 진폭비 amp(θ)/amp(0)이 omni 1, cardioid (1 + cos θ)/2, figure8 cos θ와 1e-12 안이다. cardioid 180°와 figure8 90°는 |amp| ≤ 1e-15·amp(0)이다.
+  2. **다중 마이크 도달 시간·위상:**
+     - (a) 합성 신호(가우스 펄스 σ = 0.25 ms, 윗막만): omni top/bottom/room 세 마이크 쌍의 상호상관 최대(포물선 보간) 지연이 (r_j − r_i)/c·fs와 0.05 표본 안이다. 피크비는 r_i/r_j와 1 % 안이다.
+     - (b) 실제 렌더(기본 스네어, 스트레이너 OFF, 0.3 s, anechoic): top(윗막 위 5 cm, r/R 0.7)과 bottom(아랫막 아래 5 cm) 트랙의 정규화 상호상관에서 |값|이 최대인 지연(±2 ms 안)의 값이 음수다. 두 막의 바깥면 극성이 반대이기 때문이다.
+  3. **결정론과 거부:**
+     - 같은 명세를 두 번 렌더하면 모든 트랙·믹스·manifest가 바이트까지 같다.
+     - 다음은 거부한다: 방 밖의 마이크, 드럼 몸통 안의 마이크, 방 밖으로 나간 드럼, 중복 id, 영벡터 direction, 모르는 pattern, 파일 이름으로 못 쓰는 id(영숫자·`_`·`-` 1–32자, `mix` 금지), room 없는 microphones, 프리셋과 함께 쓰기.
+  4. **비트:** room/microphones가 없는 기존 명세의 출력(CLI 33파일, 비트 프로브)은 4353d40과 바이트까지 같다.
+- **CrocellKit:** `reference-data/`에 없다(avl, drskit만 있음). 그래서 실제 3마이크 녹음과의 위상·도달 시간 비교는 이번에 하지 않는다.
+
+### G4-1 결과 (위 등록대로)
+
+- **구현:**
+  - `ignd_core::room`: 재질 9종(단일 대역 대표값), 6면 또는 벽/바닥/천장 `Surfaces`.
+  - 프리셋 4종:
+
+    | 프리셋 | 치수 [m] | 벽 / 바닥 / 천장 | 기본 차수 |
+    |---|---|---|---|
+    | anechoic | 6×6×4 | 흡음 쐐기 α 1 | 0 |
+    | recording_studio | 8×6×3.5 | acoustic_panel 0.7 / wood 0.1 / acoustic_tile 0.6 | 20 |
+    | practice_room | 4×3.5×2.6 | drywall 0.06 / wood 0.1 / drywall 0.06 | 60 |
+    | cathedral | 40×20×25 | stone 0.03 | 40 |
+
+  - `RoomSpec::resolve`(realistic 치수 2–100 m), `images`, `image_arrival`, `rir`(창 sinc, lead), `convolve`(FFT 선형), `decay`(슈뢰더 EDT/T20), Sabine/Eyring.
+  - `math::ln` 추가.
+- **시험 결과:**
+  1. **직접음:** 통과. 창 sinc와 1e-12·A 안에서 같고, 봉우리는 d/c 표본 ±0.5 안, 직류 이득은 ±2 % 안, 거리 2배 진폭비는 1e-12 상대 안이다.
+  2. **1차 6벽:** 통과. 이미지 7개, 지연 1e-12 s 안, 진폭 √(1 − α)·exp(−ad)/(4πd)와 1e-12 상대 안, RIR이 7개 창 sinc 합과 1e-12·max 안이다.
+  3. **anechoic:** 통과. 차수 8 RIR이 차수 0 RIR과 같다(`assert_eq`). 직접음 창 밖 에너지는 0이다.
+  4. **프리셋 단조: 불합격.**
+     - 기준 배치의 측정값:
+
+       | 프리셋 | EDT [s] | RT60(T20) [s] | Sabine [s] | Eyring [s] | 이미지 수 | RIR 길이 [s] |
+       |---|---|---|---|---|---|---|
+       | cathedral | 11.43 | 4.04 | 23.34 | 22.98 | 88,641 | 4.70 |
+       | practice_room | 2.06 | 0.618 | 1.280 | 1.235 | 295,361 | 0.70 |
+       | recording_studio | 0.178 | 0.187 | 0.265 | 0.186 | 11,521 | 0.47 |
+       | anechoic | 없음(None) | 없음(None) | 0.138 | 0.000 | 1 | — |
+
+     - 반사가 있는 세 프리셋은 EDT·RT60 모두 엄격히 단조다.
+     - anechoic은 RIR이 창 sinc 하나라, EDC가 봉우리 다음 1–2표본 만에 −10 dB 아래로 떨어진다. 회귀할 점이 2개가 안 되어 EDT·RT60이 정의되지 않는다. 그래서 "… > anechoic" 비교를 할 수 없다.
+     - 기준은 바꾸지 않았다. 등록 시험은 `#[ignore]`(사유 적음)로 남겼다. 실제 동작(세 프리셋 단조, anechoic은 None)을 고정하는 회귀 시험을 따로 두었다(판정 아님).
+  5. **독립 오라클:** 통과. Pyroomacoustics가 없어 `experiments/tools/ism_oracle.py`로 대신했다.
+     - 6면 α가 모두 다른 두 방, 차수 3에서 이미지 63/63이 같다.
+     - 지연 최대차 1.4e-17 s, 진폭 상대 최대차 6.6e-16, RIR 최대차 1.9e-13·max, Sabine/Eyring 차 0이다.
+     - 실행: `cargo run --release -p ignd-cli --example g4_ism_dump > target/g4_ism.json`, 그다음 `python3 -I experiments/tools/ism_oracle.py target/g4_ism.json`.
+- **관찰:**
+  - **차수 절단:** 측정 RT60(T20)이 Sabine/Eyring보다 짧다(cathedral 4.0 vs 23 s, practice_room 0.62 vs 1.24 s). 후기 잔향(확산 근사, SP-04 나머지)이 없어서 생긴다.
+  - **EDT가 Eyring보다 긺:** cathedral 11.4 s의 EDT는 절단된 꼬리로 잰 값이다. practice_room의 EDT 2.06 s가 Eyring 1.24 s보다 긴 것은 직육면체 ISM의 비확산 감쇠로 보인다. 흡음이 적은 벽 사이를 스치는 경로(축·접선 이미지)가 천천히 줄기 때문이다. 확인은 하지 않았다.

@@ -15,6 +15,7 @@ pub mod performance;
 pub mod radiation;
 pub mod render;
 pub mod resample;
+pub mod room;
 pub mod snare;
 pub mod snare_render;
 pub mod snare_spec;
