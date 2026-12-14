@@ -267,6 +267,7 @@ function syncControls() {
   const i = spec.instrument;
   $("batter").value = i.batter.tension_n_per_m;
   $("resonant").value = i.resonant.tension_n_per_m;
+  // 표시는 항상 명세의 실제 값(슬라이더 범위를 벗어나도)
   $("batterOut").textContent = i.batter.tension_n_per_m;
   $("resonantOut").textContent = i.resonant.tension_n_per_m;
   $("strainer").checked = i.strainer.engaged;
@@ -276,10 +277,10 @@ function syncControls() {
   drawPad();
 }
 
+// 체크박스·KeyS용. 장력은 읽지 않는다: 슬라이더 범위(1500–6000) 밖의 값(불러온 명세, --unhinged)을
+// 슬라이더가 자른 값으로 덮어쓰면 안 되기 때문이다. 장력은 슬라이더를 움직였을 때만 바뀐다.
 function applyControls() {
   const i = spec.instrument;
-  i.batter.tension_n_per_m = Number($("batter").value);
-  i.resonant.tension_n_per_m = Number($("resonant").value);
   i.strainer.engaged = $("strainer").checked;
   // 스트레이너는 처음부터 이 상태(전환 이벤트는 패드에서 쓰지 않음)
   spec.performance = spec.performance.filter((e) => e.type === "strike");
@@ -297,7 +298,7 @@ function applyControls() {
 
 for (const id of ["batter", "resonant"]) {
   $(id).addEventListener("input", () => {
-    $(id + "Out").textContent = $(id).value;
+    spec.instrument[id].tension_n_per_m = Number($(id).value);
     applyControls();
   });
 }
