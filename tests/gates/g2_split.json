@@ -1,0 +1,552 @@
+{
+  "schema_version": 1,
+  "created": "2026-12-14",
+  "note": "G2 데이터셋 3분할. 오디오를 재기 전에 파일 이름, DRSKit Snare.xml의 power 메타데이터, sha256만으로 정했다. reference-data/는 저장소에 넣지 않는다.",
+  "rules": {
+    "sealed_holdout": "AVL PorkpieSnare 전부(가운데 38번 5 + 가장자리 40번 5, 학습에 없는 드럼) + DRSKit 5타: power 오름차순 29타에서 (j+0.5)·29/5 자리(j=0..4)의 층화 추출. 이번 단계에서 diagnose하지 않는다(해시만). 게이트 판정 때 한 번만 연다. 결과를 보고 다시 보정하면 소진으로 기록하고 새로 구성한다(PRD 6.4 Guard 3).",
+    "validation": "AVL PearlSnare·PearlSnare2의 가운데·가장자리 각 레이어 3(4파일) + DRSKit 나머지 24타에서 같은 층화로 5타. Guard 3(검증셋 5% 악화 금지)용, 보정과 합격선 산출에 쓰지 않는다.",
+    "threshold_calibration": "나머지: AVL PearlSnare·PearlSnare2 가운데·가장자리 레이어 1,2,4,5(16파일) + DRSKit 19타. 범위 판정 백분위와 G2 보정에 쓴다."
+  },
+  "channels": {
+    "avl": "모노 16비트 44.1 kHz(채널 옵션 없음)",
+    "drskit": "13채널 32비트 float 44.1 kHz, Snare_top = 0부터 센 채널 9(Snare.xml의 filechannel 10)"
+  },
+  "prior_exposure": "주의: 이 59파일은 분할 전 G1 실험(experiments/log.md의 참조 녹음 비교, experiments/tools/real_drums.py·strength.py)에서 이미 집계 지표로 측정된 적이 있다. 그래서 봉인 holdout은 '한 번도 보지 않은 데이터'가 아니라 '이 분할 뒤로 보정·합격선에 쓰지 않는 데이터'다. G2 보정 루프에는 노출하지 않는다.",
+  "sealed_holdout": [
+    {
+      "path": "reference-data/avl/wav/38-PorkpieSnare-1.wav",
+      "source": "avl",
+      "sha256": "76af58aea5c58e3e4c728725f806f497c90c6a75b4ecc3849ef9adbb0acc8dd9",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "center",
+      "velocity_layer": 1
+    },
+    {
+      "path": "reference-data/avl/wav/38-PorkpieSnare-2.wav",
+      "source": "avl",
+      "sha256": "8b2f3a910e25401c10604e0c20ed3e73c27a30f846b23954b8d93d8123e07a94",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "center",
+      "velocity_layer": 2
+    },
+    {
+      "path": "reference-data/avl/wav/38-PorkpieSnare-3.wav",
+      "source": "avl",
+      "sha256": "1983cf919219c5888b98ea6a8fa0d0c2029a8e0a66cef64d8009dbee72461c3f",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "center",
+      "velocity_layer": 3
+    },
+    {
+      "path": "reference-data/avl/wav/38-PorkpieSnare-4.wav",
+      "source": "avl",
+      "sha256": "88c6c11987d0433ad611c953eba8e8c12fb34ec0ad0ed2a58a21acb205c2ddf9",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "center",
+      "velocity_layer": 4
+    },
+    {
+      "path": "reference-data/avl/wav/38-PorkpieSnare-5.wav",
+      "source": "avl",
+      "sha256": "c183ccccf1db8f0c91fdd902287c0b8772927c479146c4d190c48190ddda1c51",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "center",
+      "velocity_layer": 5
+    },
+    {
+      "path": "reference-data/avl/wav/40-PorkpieSnareEdge-1.wav",
+      "source": "avl",
+      "sha256": "0a1e2063b392cf62a7e055613bf20c1839303d3b3908f5333bbf99ad61c6ec56",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "edge",
+      "velocity_layer": 1
+    },
+    {
+      "path": "reference-data/avl/wav/40-PorkpieSnareEdge-2.wav",
+      "source": "avl",
+      "sha256": "70fd2efc9a6629422e8c9d99e1422e30776185292244223e4588e3d4ba32e172",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "edge",
+      "velocity_layer": 2
+    },
+    {
+      "path": "reference-data/avl/wav/40-PorkpieSnareEdge-3.wav",
+      "source": "avl",
+      "sha256": "63af18542be0ca404928794291dad9aa4eecfebf1bbbf27c951fb4e07beab912",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "edge",
+      "velocity_layer": 3
+    },
+    {
+      "path": "reference-data/avl/wav/40-PorkpieSnareEdge-4.wav",
+      "source": "avl",
+      "sha256": "f81a4c03963112e6276f7fa7e367ca1b0e0e859daacba539c93a96c284be029d",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "edge",
+      "velocity_layer": 4
+    },
+    {
+      "path": "reference-data/avl/wav/40-PorkpieSnareEdge-5.wav",
+      "source": "avl",
+      "sha256": "1c59287c74f91e2edf2d25f73c1f1844ceb29305f68c575d5d9f44899928f8a2",
+      "channel": null,
+      "kit": "PorkpieSnare",
+      "position": "edge",
+      "velocity_layer": 5
+    },
+    {
+      "path": "reference-data/drskit/3-Snare.wav",
+      "source": "drskit",
+      "sha256": "2272381ae70563531338e09ac494a4943a27c40d881628a9b48ea232350a7279",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 0.260193,
+      "power_rank": 3
+    },
+    {
+      "path": "reference-data/drskit/9-Snare.wav",
+      "source": "drskit",
+      "sha256": "c4609546b80524c578d4bd90611950f0adf6a573455b2da4d4ff2db12e34a1b8",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 3.19104,
+      "power_rank": 9
+    },
+    {
+      "path": "reference-data/drskit/15-Snare.wav",
+      "source": "drskit",
+      "sha256": "0e9674198c0d299794e4c8c054d1aca89cf2ed3f0d9e34bd6b2e1191e3af93ee",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 9.56864,
+      "power_rank": 15
+    },
+    {
+      "path": "reference-data/drskit/21-Snare.wav",
+      "source": "drskit",
+      "sha256": "807cdaffad89164a16f573e3237b45b1586736221d414031d5b0df1d73d8ede2",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 18.6866,
+      "power_rank": 21
+    },
+    {
+      "path": "reference-data/drskit/27-Snare.wav",
+      "source": "drskit",
+      "sha256": "4d98329f412a984ab2efbad40ad7d54b87ede839ee10f203187af77b8a35c560",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 30.0367,
+      "power_rank": 27
+    }
+  ],
+  "validation": [
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare-3.wav",
+      "source": "avl",
+      "sha256": "56ac23015af65014431f947013cee8a8da5507fda72e0dfe35c640aee224a6ea",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "center",
+      "velocity_layer": 3
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare2-3.wav",
+      "source": "avl",
+      "sha256": "e89c7557004515013afbe50b5b1ac08603705fa45b681fb5399ae123533429b7",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "center",
+      "velocity_layer": 3
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnareEdge-3.wav",
+      "source": "avl",
+      "sha256": "ae80a2b1551c4cb80d6a0002bdae8d38b3d839f8ef4149070a5e0b1c03083079",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "edge",
+      "velocity_layer": 3
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnare2Edge-3.wav",
+      "source": "avl",
+      "sha256": "bdc8f43c85e078911bc8f066cf00fc91012c03ddafe8aff71138dc8f732bd483",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "edge",
+      "velocity_layer": 3
+    },
+    {
+      "path": "reference-data/drskit/4-Snare.wav",
+      "source": "drskit",
+      "sha256": "8aa79cafaba0b2e4bf6ffca542e921abe5a69c2e2b129b5b15be7e9e642ff0b2",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 0.542354,
+      "power_rank": 4
+    },
+    {
+      "path": "reference-data/drskit/10-Snare.wav",
+      "source": "drskit",
+      "sha256": "e15c5f740e9850b0ffe33c1a9ef1a8cfc8edfd0741326629fa6e0c1249afb1ab",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 3.78647,
+      "power_rank": 10
+    },
+    {
+      "path": "reference-data/drskit/16-Snare.wav",
+      "source": "drskit",
+      "sha256": "0d7c6267ae2c8e2841daea0f377f85e168df4321e353be098b14f95d371b825e",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 10.4573,
+      "power_rank": 16
+    },
+    {
+      "path": "reference-data/drskit/20-Snare.wav",
+      "source": "drskit",
+      "sha256": "ce8a22c56cabbcabe333711164323253458ff49c3a8802d4a23a71abb30df957",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 15.9839,
+      "power_rank": 20
+    },
+    {
+      "path": "reference-data/drskit/26-Snare.wav",
+      "source": "drskit",
+      "sha256": "b39afacf7e45e8a486f61ef757d910d38841d011b582d69684c30b697149fc80",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 27.2619,
+      "power_rank": 26
+    }
+  ],
+  "threshold_calibration": [
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare-1.wav",
+      "source": "avl",
+      "sha256": "69fcfd2d4d232d113e903881e71570a2e3b7a05c8c3e2eb4860c92eccf1cdc0a",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "center",
+      "velocity_layer": 1
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare-2.wav",
+      "source": "avl",
+      "sha256": "534448cd74bfbf8fcb025a9044cf904dffa94a773c797783c7fefe12dbc50f8e",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "center",
+      "velocity_layer": 2
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare-4.wav",
+      "source": "avl",
+      "sha256": "97a58bb38607c5bf19460420a15b2155359a4f6baf26c958b58c3c89d8ebfe25",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "center",
+      "velocity_layer": 4
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare-5.wav",
+      "source": "avl",
+      "sha256": "b33ae9eb4f16859b8846d54e253614226e3f3f327e63db3afb3163c5e551629a",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "center",
+      "velocity_layer": 5
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare2-1.wav",
+      "source": "avl",
+      "sha256": "7c0033b0c74f7d51e36018ba305539385bf7a94b2e3a5f5265c711aa63e8ad61",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "center",
+      "velocity_layer": 1
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare2-2.wav",
+      "source": "avl",
+      "sha256": "f8715521e734e753d0836bc7779c9dc94299fb6ed83b4ee15702792e0be5ef9e",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "center",
+      "velocity_layer": 2
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare2-4.wav",
+      "source": "avl",
+      "sha256": "1b68d075e1ac3e415e8ccb806afb525287b96ed3a47e12e76b9d5ac9559576ad",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "center",
+      "velocity_layer": 4
+    },
+    {
+      "path": "reference-data/avl/wav/38-PearlSnare2-5.wav",
+      "source": "avl",
+      "sha256": "9f754d461fa7787680c8ab1921429c59a58f9029ac3c0546d044342deecf40c6",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "center",
+      "velocity_layer": 5
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnareEdge-1.wav",
+      "source": "avl",
+      "sha256": "c435195d406354f8478900568b3abf1d8a3549bfdd4b991b1814e9969d2f4c82",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "edge",
+      "velocity_layer": 1
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnareEdge-2.wav",
+      "source": "avl",
+      "sha256": "8717fb8e6821479b0eac2bfc79f2f63b3b6f180bf07fe03033b9ee3c730fa11c",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "edge",
+      "velocity_layer": 2
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnareEdge-4.wav",
+      "source": "avl",
+      "sha256": "9b52a540f606dc967bc147a97cf541f22829b3f686b1f9ca1a99b09135967f90",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "edge",
+      "velocity_layer": 4
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnareEdge-5.wav",
+      "source": "avl",
+      "sha256": "97331d336a3018a5dad55edb5296a1cbcda1ed19e54340c63d3b4b2ae5424cd2",
+      "channel": null,
+      "kit": "PearlSnare",
+      "position": "edge",
+      "velocity_layer": 5
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnare2Edge-1.wav",
+      "source": "avl",
+      "sha256": "5458e0a3334f7b6870726cdceb4871c102d2b89142cb3e7703d19dbb488b7f88",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "edge",
+      "velocity_layer": 1
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnare2Edge-2.wav",
+      "source": "avl",
+      "sha256": "9c581f5a8a91993afe5ec6e7084fe47bfe1a5232ff1a3eb1dc19675a2edb15e4",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "edge",
+      "velocity_layer": 2
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnare2Edge-4.wav",
+      "source": "avl",
+      "sha256": "8d7d29fc438c78ac6d8069a4cb356ff5172db9bc2b5d69ea7aa743c31cdff720",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "edge",
+      "velocity_layer": 4
+    },
+    {
+      "path": "reference-data/avl/wav/40-PearlSnare2Edge-5.wav",
+      "source": "avl",
+      "sha256": "b7f4d6968be3e647fb5229df2d5b47a981e926b19fcc577c6bd82acb5f16bd14",
+      "channel": null,
+      "kit": "PearlSnare2",
+      "position": "edge",
+      "velocity_layer": 5
+    },
+    {
+      "path": "reference-data/drskit/1-Snare.wav",
+      "source": "drskit",
+      "sha256": "0a0dfd73d399278ca0212ce3cfb8f16b3bf62ea1b5ea27ddb242cea9ce136232",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 0.037478,
+      "power_rank": 1
+    },
+    {
+      "path": "reference-data/drskit/2-Snare.wav",
+      "source": "drskit",
+      "sha256": "299979a5ec2643f9eef969ed40923c32913dbd15201cb59a01fcc24f419773d8",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 0.104805,
+      "power_rank": 2
+    },
+    {
+      "path": "reference-data/drskit/5-Snare.wav",
+      "source": "drskit",
+      "sha256": "32f73fb640673ead44e9202ced708346f325d318a61b43ec8a071794a82d061e",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 0.93154,
+      "power_rank": 5
+    },
+    {
+      "path": "reference-data/drskit/6-Snare.wav",
+      "source": "drskit",
+      "sha256": "98f80b750b642f353d039188e7d89573234daa9df73aecd2596d342291a1fcea",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 1.28553,
+      "power_rank": 6
+    },
+    {
+      "path": "reference-data/drskit/7-Snare.wav",
+      "source": "drskit",
+      "sha256": "5ee524e8772572b301a7515712a3b8b4bbd95f4cadae4e0555a3c3767a45955e",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 1.92763,
+      "power_rank": 7
+    },
+    {
+      "path": "reference-data/drskit/8-Snare.wav",
+      "source": "drskit",
+      "sha256": "31a232d1b00923fea24dfc8bec07fe01d4846f83aa17810dc65fd696e7422a96",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 2.43585,
+      "power_rank": 8
+    },
+    {
+      "path": "reference-data/drskit/11-Snare.wav",
+      "source": "drskit",
+      "sha256": "36e33a43231c34d2ec3362b637c04c3e8db269d547a0cc8b61c577574e4a109a",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 4.59022,
+      "power_rank": 11
+    },
+    {
+      "path": "reference-data/drskit/12-Snare.wav",
+      "source": "drskit",
+      "sha256": "3844500d741acda7916bd7d969e97ffcbfb55f12f2d0ca965f9da13ac8ac45d6",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 5.71799,
+      "power_rank": 12
+    },
+    {
+      "path": "reference-data/drskit/13-Snare.wav",
+      "source": "drskit",
+      "sha256": "5ff6459885e3557ac3f07a42d17ce56c243a863c2a70e87eb5755ba374bab434",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 6.92721,
+      "power_rank": 13
+    },
+    {
+      "path": "reference-data/drskit/14-Snare.wav",
+      "source": "drskit",
+      "sha256": "4a0c870caee4ed6a6acc2d6f4172f81094b844e21b581812a91c660b58c312f0",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 8.19749,
+      "power_rank": 14
+    },
+    {
+      "path": "reference-data/drskit/17-Snare.wav",
+      "source": "drskit",
+      "sha256": "7fe47473c35b7b66a56cd9a6c591dda7138e6af3b5ddf1f9c66e5b640c7e2724",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 11.9028,
+      "power_rank": 17
+    },
+    {
+      "path": "reference-data/drskit/18-Snare.wav",
+      "source": "drskit",
+      "sha256": "1b25ba444bc60230fdf09dd0aaf30661cf87a1beb33e9d3b812f23391a2c7da3",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 13.1237,
+      "power_rank": 18
+    },
+    {
+      "path": "reference-data/drskit/19-Snare.wav",
+      "source": "drskit",
+      "sha256": "78115deb78aa6f8fca039d175f70bc20f7850a2247051fe5b8e93c8f5f016eec",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 14.561,
+      "power_rank": 19
+    },
+    {
+      "path": "reference-data/drskit/22-Snare.wav",
+      "source": "drskit",
+      "sha256": "cc4628ff591586a56c280b6fd4fb9c27ac39a4d57c11b9dcc49ede43216484fb",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 20.7355,
+      "power_rank": 22
+    },
+    {
+      "path": "reference-data/drskit/23-Snare.wav",
+      "source": "drskit",
+      "sha256": "1038581fbecb304744ab67a97550a58b357969e1f24eb11f06eee5dcb6be7b5f",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 23.3332,
+      "power_rank": 23
+    },
+    {
+      "path": "reference-data/drskit/24-Snare.wav",
+      "source": "drskit",
+      "sha256": "6d525e75a85e441c14e7d871ec0c91f06f0af33279f27fa164e47977738a403c",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 24.7698,
+      "power_rank": 24
+    },
+    {
+      "path": "reference-data/drskit/25-Snare.wav",
+      "source": "drskit",
+      "sha256": "76893698e8db86df97cc474844874246bcb135889c2bec32aacced048e429063",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 26.3271,
+      "power_rank": 25
+    },
+    {
+      "path": "reference-data/drskit/28-Snare.wav",
+      "source": "drskit",
+      "sha256": "9425628e05c46984dc74eb9b4a934010b67ba8f934455f5e8cab076546b26ab8",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 33.8911,
+      "power_rank": 28
+    },
+    {
+      "path": "reference-data/drskit/29-Snare.wav",
+      "source": "drskit",
+      "sha256": "ad0f38be03706fb1a8206b955020ef575d4c83db5ea293626a418f13d16f99f7",
+      "channel": 9,
+      "channel_name": "Snare_top",
+      "power": 37.8792,
+      "power_rank": 29
+    }
+  ]
+}

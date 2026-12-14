@@ -1,35 +1,93 @@
 {
   "schema_version": 1,
-  "frozen": false,
-  "note": "PRD 6.2절 계측 합격선의 스키마 초안(Stage 4A). G2 보정을 시작하기 전에 frozen을 true로 바꾸고 범위 판정의 백분위 수치를 참조 녹음에서 재어 채운다. 동결 뒤에 바꾸면 사유를 experiments/log.md에 남긴다. 읽는 코드: ignd_core::compare::G2Thresholds.",
+  "frozen": true,
+  "note": "PRD 6.2절 계측 합격선. 2026-12-14 동결(G2 보정 시작 전). 범위 판정 bounds는 tests/gates/g2_split.json의 threshold_calibration 35파일(AVL 16 + DRSKit Snare_top 19)을 ignd_core::analysis::diagnose로 재어 낸 5–95 백분위다. 동결 뒤에는 바꾸지 않고, 바꾸면 사유를 experiments/log.md에 남긴다. 읽는 코드: ignd_core::compare::G2Thresholds.",
   "direction": [
     {
       "id": "dynamics",
-      "metrics": ["spectral_centroid_hz", "band_2k_10k_db"],
-      "order": ["약", "중", "강"],
+      "metrics": [
+        "spectral_centroid_hz",
+        "band_2k_10k_db"
+      ],
+      "order": [
+        "약",
+        "중",
+        "강"
+      ],
       "rule": "strictly_increasing",
       "note": "강약에 따라 센트로이드와 와이어 에너지 비율이 모두 단조 증가(ignd_core::compare::judge_dynamics). 녹음에서 와이어 에너지 비율의 대리 지표는 2–10 kHz 비율(band_2k_10k_db)이다."
     },
     {
       "id": "position",
-      "metrics": ["overtone_to_fundamental_db"],
-      "order": ["중앙", "중간", "가장자리"],
+      "metrics": [
+        "overtone_to_fundamental_db"
+      ],
+      "order": [
+        "중앙",
+        "중간",
+        "가장자리"
+      ],
       "rule": "strictly_increasing",
       "note": "타격 위치에 따라 기본음 대비 고차 모드 에너지 비가 단조 증가(judge_position, overtone_to_fundamental_db)."
     },
     {
       "id": "strainer",
-      "metrics": ["band_energy_2k_10k"],
-      "order": ["OFF", "ON"],
+      "metrics": [
+        "band_energy_2k_10k"
+      ],
+      "order": [
+        "OFF",
+        "ON"
+      ],
       "rule": "on_greater_than_off",
       "note": "스트레이너 ON의 2–10 kHz 에너지가 OFF보다 큼(judge_strainer, analysis::band_energy). 같은 타격 조건에서 비교한다."
     }
   ],
   "range": {
-    "percentiles": [5.0, 95.0],
-    "reference": "reference-data/의 참조 녹음(DRSKit, AVL). 분포의 백분위 수치는 동결할 때 재어 채운다.",
-    "metrics": ["attack_rise_ms", "crest_factor", "envelope_roughness"],
-    "deferred_until_g4": ["body_mid_db", "band_2k_10k_db", "lf_drop_db", "hf_drop_db"]
+    "percentiles": [
+      5.0,
+      95.0
+    ],
+    "reference": "tests/gates/g2_split.json의 threshold_calibration(AVL PearlSnare·PearlSnare2 16 + DRSKit Snare_top 19). 봉인 holdout과 검증셋은 쓰지 않았다.",
+    "metrics": [
+      "attack_rise_ms",
+      "crest_factor",
+      "envelope_roughness"
+    ],
+    "deferred_until_g4": [
+      "body_mid_db",
+      "band_2k_10k_db",
+      "lf_drop_db",
+      "hf_drop_db"
+    ],
+    "percentile_definition": "선형 보간(numpy 기본 linear, Hyndman–Fan 7): 오름차순 x에서 r = p/100·(n−1), x⌊r⌋ + (r−⌊r⌋)(x⌈r⌉ − x⌊r⌋). 판정은 lo ≤ 값 ≤ hi(경계 포함), 값이 없으면 불합격.",
+    "calibration_set": "tests/gates/g2_split.json#threshold_calibration",
+    "bounds": {
+      "attack_rise_ms": {
+        "lo": 1.4603174603174605,
+        "hi": 10.523809523809522,
+        "n": 35,
+        "min": 1.383219954648526,
+        "p50": 6.349206349206349,
+        "max": 17.324263038548754
+      },
+      "crest_factor": {
+        "lo": 3.277899786855977,
+        "hi": 5.380295232653009,
+        "n": 35,
+        "min": 2.684552141388667,
+        "p50": 4.363055881295986,
+        "max": 6.146282181333649
+      },
+      "envelope_roughness": {
+        "lo": 0.41200200574924567,
+        "hi": 0.5967645472588788,
+        "n": 35,
+        "min": 0.37195008549358494,
+        "p50": 0.46185129541397707,
+        "max": 0.662665804984201
+      }
+    }
   },
   "excluded": [
     {

@@ -5,6 +5,7 @@
 use crate::analysis::{diagnose, onset_index, Diagnosis};
 use crate::math::{log10, sqrt};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// target − reference. 어느 한쪽에서 잴 수 없는 지표는 None.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -169,6 +170,97 @@ pub struct RangeRule {
     pub metrics: Vec<String>,
     /// G4 이후에 판정할 지표(근접 마이크 착색에 민감)
     pub deferred_until_g4: Vec<String>,
+    /// 백분위 정의(`percentile`과 같아야 함)
+    #[serde(default)]
+    pub percentile_definition: String,
+    /// bounds를 잰 데이터(분할 파일과 집단 이름)
+    #[serde(default)]
+    pub calibration_set: String,
+    /// 지표별 동결 범위. 동결(`frozen`)이면 `metrics`의 모든 지표에 있어야 한다.
+    #[serde(default)]
+    pub bounds: BTreeMap<String, Bound>,
+}
+
+/// 범위 판정의 한 지표: [lo, hi] = [p_lo, p_hi] 백분위와 분포 요약
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Bound {
+    pub lo: f64,
+    pub hi: f64,
+    pub n: usize,
+    pub min: f64,
+    pub p50: f64,
+    pub max: f64,
+}
+
+impl Bound {
+    /// 값들에서 [p_lo, p_hi] 백분위 범위를 만든다. 유한한 값이 둘 미만이면 None.
+    pub fn from_values(values: &[f64], percentiles: [f64; 2]) -> Option<Bound> {
+        let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+        if v.len() < 2 {
+            return None;
+        }
+        v.sort_by(f64::total_cmp);
+        Some(Bound {
+            lo: percentile(&v, percentiles[0])?,
+            hi: percentile(&v, percentiles[1])?,
+            n: v.len(),
+            min: v[0],
+            p50: percentile(&v, 50.0)?,
+            max: v[v.len() - 1],
+        })
+    }
+}
+
+/// 백분위(선형 보간, numpy 기본 `linear` = Hyndman–Fan 7): 정렬된 x에서 r = p/100·(n−1),
+/// x⌊r⌋ + (r − ⌊r⌋)·(x⌈r⌉ − x⌊r⌋). `sorted`는 오름차순이어야 한다. 비었거나 p가 [0, 100] 밖이면 None.
+pub fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
+    if sorted.is_empty() || !(0.0..=100.0).contains(&p) {
+        return None;
+    }
+    let r = p / 100.0 * (sorted.len() - 1) as f64;
+    let (i, frac) = (r.floor() as usize, r - r.floor());
+    let j = (i + 1).min(sorted.len() - 1);
+    Some(sorted[i] + frac * (sorted[j] - sorted[i]))
+}
+
+/// 범위 판정: lo ≤ 값 ≤ hi(경계 포함). 값이 없거나(None) 유한하지 않으면 불합격.
+pub fn judge_range(value: Option<f64>, bound: &Bound) -> bool {
+    value.is_some_and(|v| v.is_finite() && bound.lo <= v && v <= bound.hi)
+}
+
+/// 범위 판정 한 줄
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RangeVerdict {
+    pub metric: String,
+    pub value: Option<f64>,
+    pub lo: f64,
+    pub hi: f64,
+    pub pass: bool,
+}
+
+impl RangeRule {
+    /// `metrics`의 지표마다 Diagnosis 값을 bounds로 판정한다. bounds가 없는 지표는 오류.
+    pub fn judge(&self, d: &Diagnosis) -> Result<Vec<RangeVerdict>, String> {
+        let fields = serde_json::to_value(d).map_err(|e| e.to_string())?;
+        self.metrics
+            .iter()
+            .map(|m| {
+                let b = self
+                    .bounds
+                    .get(m)
+                    .ok_or_else(|| format!("범위 판정 {m}에 bounds가 없습니다"))?;
+                let value = fields.get(m).and_then(serde_json::Value::as_f64);
+                Ok(RangeVerdict {
+                    metric: m.clone(),
+                    value,
+                    lo: b.lo,
+                    hi: b.hi,
+                    pass: judge_range(value, b),
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +302,24 @@ impl G2Thresholds {
         let [lo, hi] = self.range.percentiles;
         if !(0.0..hi).contains(&lo) || hi > 100.0 {
             return Err(format!("백분위 범위가 잘못됐습니다: [{lo}, {hi}]"));
+        }
+        for (m, b) in &self.range.bounds {
+            let finite = [b.lo, b.hi, b.min, b.p50, b.max]
+                .iter()
+                .all(|v| v.is_finite());
+            if !(finite && b.lo < b.hi && b.min <= b.lo && b.hi <= b.max && b.n >= 2) {
+                return Err(format!("범위 판정 {m}의 bounds가 잘못됐습니다: {b:?}"));
+            }
+        }
+        if self.frozen {
+            if let Some(m) = self
+                .range
+                .metrics
+                .iter()
+                .find(|m| !self.range.bounds.contains_key(*m))
+            {
+                return Err(format!("동결됐는데 범위 판정 {m}에 bounds가 없습니다"));
+            }
         }
         Ok(())
     }
@@ -320,6 +430,81 @@ mod tests {
         assert!(judge_strainer(2.0, 1.0));
         assert!(!judge_strainer(1.0, 1.0));
         assert!(!judge_strainer(f64::NAN, 1.0));
+    }
+
+    /// numpy.percentile(..., method="linear")와 같은 값
+    #[test]
+    fn linear_percentiles_match_numpy() {
+        let x = [1.0, 2.0, 4.0, 7.0, 11.0];
+        assert_eq!(percentile(&x, 0.0), Some(1.0));
+        assert_eq!(percentile(&x, 100.0), Some(11.0));
+        assert_eq!(percentile(&x, 50.0), Some(4.0));
+        // r = 0.05·4 = 0.2 → 1 + 0.2·1; r = 0.95·4 = 3.8 → 7 + 0.8·4
+        assert!((percentile(&x, 5.0).unwrap() - 1.2).abs() < 1e-12);
+        assert!((percentile(&x, 95.0).unwrap() - 10.2).abs() < 1e-12);
+        assert_eq!(percentile(&[3.0], 95.0), Some(3.0));
+        assert_eq!(percentile(&[], 50.0), None);
+        assert_eq!(percentile(&x, 101.0), None);
+        let b = Bound::from_values(&[7.0, f64::NAN, 1.0, 11.0, 4.0, 2.0], [5.0, 95.0]).unwrap();
+        assert_eq!((b.n, b.min, b.p50, b.max), (5, 1.0, 4.0, 11.0));
+        assert!((b.lo - 1.2).abs() < 1e-12 && (b.hi - 10.2).abs() < 1e-12);
+        assert!(Bound::from_values(&[1.0], [5.0, 95.0]).is_none());
+    }
+
+    #[test]
+    fn range_judgment_is_inclusive_and_rejects_missing() {
+        let b = Bound {
+            lo: 1.0,
+            hi: 2.0,
+            n: 10,
+            min: 0.5,
+            p50: 1.5,
+            max: 3.0,
+        };
+        assert!(
+            judge_range(Some(1.0), &b) && judge_range(Some(2.0), &b) && judge_range(Some(1.5), &b)
+        );
+        assert!(!judge_range(Some(0.999), &b) && !judge_range(Some(2.001), &b));
+        assert!(!judge_range(None, &b) && !judge_range(Some(f64::NAN), &b));
+        let d = diagnose(&drum(48_000.0, 0.3), 48_000).unwrap();
+        let crest = d.crest_factor.unwrap();
+        let rule = RangeRule {
+            percentiles: [5.0, 95.0],
+            reference: String::new(),
+            metrics: vec!["crest_factor".into(), "attack_rise_ms".into()],
+            deferred_until_g4: vec![],
+            percentile_definition: String::new(),
+            calibration_set: String::new(),
+            bounds: [
+                (
+                    "crest_factor".to_string(),
+                    Bound {
+                        lo: crest - 0.1,
+                        hi: crest + 0.1,
+                        ..b
+                    },
+                ),
+                (
+                    "attack_rise_ms".to_string(),
+                    Bound {
+                        lo: 1e3,
+                        hi: 2e3,
+                        ..b
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let v = rule.judge(&d).unwrap();
+        assert_eq!(v.len(), 2);
+        assert!(v[0].pass && !v[1].pass);
+        assert_eq!(v[1].value, Some(d.attack_rise_ms));
+        let missing = RangeRule {
+            bounds: BTreeMap::new(),
+            ..rule
+        };
+        assert!(missing.judge(&d).is_err());
     }
 
     #[test]

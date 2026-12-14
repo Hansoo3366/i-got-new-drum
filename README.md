@@ -21,7 +21,7 @@
 | G0.5 | 솔버 비교 | 2D FDTD를 메인 솔버로 채택. 단일 스레드 프리뷰 예산(2 s)은 불합격이고 기획서 12절의 fallback으로 정함 |
 | G1 | 두 막 + 공기 + 와이어 20줄 + 레버 | 구현됨. 클릭 Guard는 첫 설계가 실패해 다시 등록한 기준으로 통과. 와이어의 마찰은 없음. 소리는 연구 중 |
 | G1.5 | 로컬 패드(`ignd serve`) | 초경량 판 구현됨(클릭 패드, 키 연주, 프리뷰 캐시, 진단 표시). 게이트 판정은 아직 |
-| G2 | 보정, A/B 비교기 | 기반만: `diagnose` G2 지표, `compare`, 합격선 스키마 초안(동결 전) |
+| G2 | 보정, A/B 비교기 | 계측 합격선 동결(2026-12-14), 데이터 3분할(봉인 holdout 15). 0라운드: 기본 경로·프리셋 모두 불합격 |
 | G3 이후 | 공간·마이크, 풀 킷 | 시작 전 |
 
 전체 계획은 `i_got_new_drum_prd_v2_8.md`에 있습니다.
@@ -54,7 +54,7 @@ cargo build --release
   - G2 지표의 정의는 `experiments/tools/drum_metrics.py`·`strength.py`와 같고, 같은 파일에서 두 쪽 값이 1e-13 안에서 같습니다.
   - G2 지표는 피크의 2%에 처음 닿는 곳부터 잽니다. 100 ms(Q1은 60 ms)보다 짧으면 `null`입니다.
 - `compare <target> <reference>`는 두 신호를 각자의 2% 온셋에서 잘라 공통 길이로 맞추고, RMS를 1로 맞춘 뒤 지표 차(target − reference)를 냅니다.
-- 계측 합격선의 스키마 초안: `tests/gates/g2_thresholds.json`(아직 동결 전).
+- 계측 합격선: `tests/gates/g2_thresholds.json`(동결됨). 범위 판정의 [p05, p95]는 `tests/gates/g2_split.json`의 보정셋 35파일에서 잰 값입니다.
 
 ### 로컬 패드 (`serve`)
 
@@ -181,7 +181,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 | `examples/` | 입력 JSON 예제 |
 | `experiments/` | 연구 기록, 판정 도구(`tools/`), 검토 문서(`notes/`) |
 | `tests/golden` | 기준 출력 |
-| `tests/gates` | 게이트 합격선(`g2_thresholds.json`, 동결 전 초안) |
+| `tests/gates` | 게이트 합격선(`g2_thresholds.json`, 동결됨)과 참조 녹음 3분할(`g2_split.json`, 경로·해시만) |
 | `i_got_new_drum_prd_v2_8.md` | 기획서 |
 
 `target/out/`(실험 출력과 청취 파일)과 `reference-data/`(참조 녹음)는 저장소에 넣지 않습니다.
@@ -189,7 +189,7 @@ with wave.open("target/out/research_sci.wav", "wb") as w:
 ## 시험과 재현
 
 ```sh
-cargo test --release --workspace          # 169 통과, 긴 시험 19건은 무시됨
+cargo test --release --workspace          # 173 통과, 긴 시험 19건은 무시됨
 cargo test --release --workspace -- --ignored
 ```
 
