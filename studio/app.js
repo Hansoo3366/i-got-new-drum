@@ -16,7 +16,8 @@ let lastHit = null;       // 패드에 표시할 마지막 타격 [x, y]
 const held = new Set();   // 누르고 있는 키(event.code)
 
 const SPEEDS = { soft: 1, mid: 5, hard: 10 };
-const POSITIONS = { center: [0, 0], edge: [0, 0.8] };
+// center는 키맵의 동작 이름이고 자리는 안쪽 0.3R이다(서버의 PREVIEW_POSITIONS와 같아야 한다).
+const POSITIONS = { center: [0, 0.3], edge: [0, 0.8] };
 const MAX_R = 0.9;
 
 function setStatus(text, error = false) {
@@ -240,7 +241,7 @@ async function refreshPreview() {
 // ---------- 키맵 (keymap.json) ----------
 
 const KEY_ACTIONS = {
-  center: "중앙 치기",
+  center: "안쪽 치기 (중심에서 30%)",
   edge: "가장자리 치기",
   hard: "강타 (누른 채)",
   soft: "약타 (누른 채)",
@@ -386,7 +387,7 @@ function renderKeymap() {
     });
     help.append(` ${text}. `);
   };
-  part(keysOf("center"), "중앙");
+  part(keysOf("center"), "안쪽(30%)");
   part(keysOf("edge"), "가장자리");
   part(keysOf("hard"), "누른 채 치면 강타");
   part(keysOf("soft"), "누른 채 치면 약타");
@@ -493,7 +494,7 @@ window.addEventListener("keydown", (ev) => {
     if (take) {
       const [heard, buffer] = pickFrom(take);
       play(buffer);
-      setStatus(`프리뷰 ${pos === "center" ? "중앙" : "가장자리"} ${strength === "soft" ? "약" : strength === "hard" ? "강" : "중"}, 듣기: ${heard}`);
+      setStatus(`프리뷰 ${pos === "center" ? "안쪽" : "가장자리"} ${strength === "soft" ? "약" : strength === "hard" ? "강" : "중"}, 듣기: ${heard}`);
     } else {
       renderHit(POSITIONS[pos], SPEEDS[strength]);
     }

@@ -35,7 +35,9 @@ pub const DEFAULT_SPEC: &str = include_str!("../../../examples/snare_research_cl
 
 /// 프리뷰 캐시: 위치 2 × 세기 3, 각 0.4 s. 기본은 draft, 연구용 프리셋은 production 그대로.
 pub const PREVIEW_S: f64 = 0.4;
-const PREVIEW_POSITIONS: [(&str, [f64; 2]); 2] = [("center", [0.0, 0.0]), ("edge", [0.0, 0.8])];
+/// `center`는 이름만 남았고 자리는 안쪽 0.3R이다(experiments/log.md "키 중앙의 타격 자리"). 한가운데(r = 0)는
+/// 축대칭 모드만 울려 울림이 가장 짧다.
+const PREVIEW_POSITIONS: [(&str, [f64; 2]); 2] = [("center", [0.0, 0.3]), ("edge", [0.0, 0.8])];
 const PREVIEW_SPEEDS: [(&str, f64); 3] = [("soft", 1.0), ("mid", 5.0), ("hard", 10.0)];
 pub const PREVIEW_NOTICE: &str =
     "프리뷰는 단축 근사(draft)입니다: 0.4 s, 내부 48 kHz(고역 에일리어싱이 남음)";
