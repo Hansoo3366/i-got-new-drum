@@ -28,49 +28,21 @@ const INDEX_HTML: &str = include_str!("../../../studio/index.html");
 const STYLE_CSS: &str = include_str!("../../../studio/style.css");
 const APP_JS: &str = include_str!("../../../studio/app.js");
 
-/// `/api/default`: 기본 스네어(README의 예제 악기), 0.6 s draft 단타
-/// 스튜디오 기본 명세(방향 전환 P3). CLI 골든·examples와 무관하다.
-/// - 막 손실: 문헌 값(`head_damping: literature`). 연구용 프리셋과 같은 σ0, σ1.
-/// - 장력: 윗막 3600, 아랫막 4200 N/m. 아랫막을 더 조이는 흔한 관행을 따른 선택값이며 측정 근거는 없다.
-///   장력이 높을수록 막 격자가 성겨 빨라진다(0.6 s 한 타, 방·마이크 포함 약 1.3 s). 4000/4800은 더 빠르지만
-///   10 m/s 강타에서 Dry 피크가 Dry 풀스케일 200 Pa를 넘어(최대 약 222 Pa) 쓰지 않았다.
-/// - 녹음: recording_studio 방, top(카디오이드) + 위상 반전 bottom(카디오이드) + room(무지향) 믹스.
-pub const DEFAULT_SPEC: &str = r#"{
-  "schema_version": "0.2-g1",
-  "mode": "realistic",
-  "instrument": {
-    "id": "snare-14x5.5",
-    "type": "membrane.snare",
-    "diameter_m": 0.3556,
-    "depth_m": 0.1397,
-    "batter": { "tension_n_per_m": 3600.0, "area_density_kg_m2": 0.353 },
-    "resonant": { "tension_n_per_m": 4200.0, "area_density_kg_m2": 0.106 },
-    "strainer": { "engaged": true, "wire_count": 20, "wire_tension_n": 5.0,
-                  "wire_density_kg_m": 0.003, "wire_length_m": 0.33, "preload_m": 0.0 },
-    "position_m": [3.6, 3.0, 0.65],
-    "head_damping": "literature"
-  },
-  "performance": [
-    { "time_s": 0.0, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 }
-  ],
-  "render": { "sample_rate_hz": 48000, "duration_s": 0.6, "quality": "draft" },
-  "room": { "preset": "recording_studio", "dimensions_m": [8.0, 6.0, 3.5] },
-  "microphones": [
-    { "id": "top", "position_m": [3.702, 3.071, 0.71], "direction": [-0.739, -0.514, -0.435], "pattern": "cardioid" },
-    { "id": "bottom", "position_m": [3.702, 2.929, 0.45], "direction": [-0.738, 0.514, 0.437], "pattern": "cardioid",
-      "invert_polarity": true },
-    { "id": "room", "position_m": [5.6, 4.3, 1.6], "direction": [-0.779, -0.506, -0.37], "pattern": "omni" }
-  ],
-  "mix": { "top": 0.0, "bottom": -3.0, "room": -6.0 }
-}
-"#;
+/// `/api/default`: 스튜디오 기본 명세. 연구용 프리셋의 예제 그대로다
+/// (experiments/log.md "스튜디오를 연구용 프리셋 전용으로"). 화면은 프리셋 전용이지만,
+/// 서버 API는 프리셋 없는 명세(draft, 방·마이크)도 계속 받는다.
+pub const DEFAULT_SPEC: &str = include_str!("../../../examples/snare_research_close_mic.json");
 
-/// 프리뷰 캐시: 위치 2 × 세기 3, 각 0.4 s draft
+/// 프리뷰 캐시: 위치 2 × 세기 3, 각 0.4 s. 기본은 draft, 연구용 프리셋은 production 그대로.
 pub const PREVIEW_S: f64 = 0.4;
 const PREVIEW_POSITIONS: [(&str, [f64; 2]); 2] = [("center", [0.0, 0.0]), ("edge", [0.0, 0.8])];
 const PREVIEW_SPEEDS: [(&str, f64); 3] = [("soft", 1.0), ("mid", 5.0), ("hard", 10.0)];
 pub const PREVIEW_NOTICE: &str =
     "프리뷰는 단축 근사(draft)입니다: 0.4 s, 내부 48 kHz(고역 에일리어싱이 남음)";
+/// 연구용 프리셋 프리뷰의 안내(experiments/log.md "연구용 프리셋의 연주용 미리듣기 캐시" C6)
+pub const PRESET_PREVIEW_NOTICE: &str = "연구용 프리셋, 게이트 미통과, 가상 근접 마이크 믹스(Dry 아님). \
+프리뷰는 production 그대로 렌더한 0.4 s 단타입니다. 키 연주는 미리 렌더한 한 타의 재생이라, 겹쳐 쳐도 \
+앞 타가 남은 막을 다시 치는 연타의 물리가 아닙니다";
 
 struct State {
     port: u16,
@@ -509,13 +481,16 @@ fn api_tension_field(req: &Request) -> Response {
     }
 }
 
-/// 같은 악기로 위치 2 × 세기 3의 0.4 s draft 단타 여섯 개를 만든다. 프리셋(production 전용)은 받지 않는다.
+/// 같은 악기로 위치 2 × 세기 3의 0.4 s 단타 여섯 개를 만든다. 기본은 draft이고,
+/// 연구용 프리셋(production 전용)은 production 그대로 렌더한다(draft 근사를 따로 만들지 않음).
 pub fn preview_specs(
     base: &SnareSpec,
 ) -> Result<Vec<(&'static str, &'static str, SnareSpec)>, String> {
-    if base.render.preset.is_some() {
-        return Err("연구용 프리셋은 production 전용이라 프리뷰 캐시를 만들지 않습니다. 패드 클릭(/api/render)을 쓰세요".into());
-    }
+    let quality = if base.render.preset.is_some() {
+        Quality::Production
+    } else {
+        Quality::Draft
+    };
     let mut out = Vec::new();
     for (pos_name, pos) in PREVIEW_POSITIONS {
         for (speed_name, speed) in PREVIEW_SPEEDS {
@@ -527,7 +502,7 @@ pub fn preview_specs(
                 speed_m_s: speed,
             }];
             s.render.duration_s = PREVIEW_S;
-            s.render.quality = Quality::Draft;
+            s.render.quality = quality;
             s.validate()?;
             out.push((pos_name, speed_name, s));
         }
@@ -540,6 +515,7 @@ fn api_preview(req: &Request, state: &State) -> Response {
         Ok(s) => s,
         Err(e) => return Response::error(400, &e),
     };
+    let preset = specs[0].2.render.preset;
     let generation = state.preview_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let cancel = take_turn(&state.preview_cancel);
     let _turn = lock(&state.preview_lock);
@@ -612,8 +588,9 @@ fn api_preview(req: &Request, state: &State) -> Response {
             "elapsed_ms": elapsed_ms,
             "workers": workers,
             "duration_s": PREVIEW_S,
-            "quality": "draft",
-            "notice": PREVIEW_NOTICE,
+            "quality": if preset.is_some() { "production" } else { "draft" },
+            "notice": if preset.is_some() { PRESET_PREVIEW_NOTICE } else { PREVIEW_NOTICE },
+            "preset": preset.map_or(Value::Null, |p| json!({ "name": p.name(), "status": Preset::STATUS, "signal": Preset::SIGNAL })),
             "hits": hits,
         }),
     )
@@ -660,11 +637,19 @@ mod tests {
     #[test]
     fn default_spec_and_preview_specs_are_valid() {
         let s = SnareSpec::from_json(DEFAULT_SPEC, false).unwrap();
+        assert_eq!(s.render.preset, Some(Preset::ResearchCloseMic));
+        assert!(s.room.is_none() && s.microphones.is_none());
         let p = preview_specs(&s).unwrap();
         assert_eq!(p.len(), 6);
-        let mut preset = s.clone();
-        preset.render.preset = Some(Preset::ResearchCloseMic);
-        preset.render.quality = Quality::Production;
-        assert!(preview_specs(&preset).is_err());
+        for (_, _, hit) in &p {
+            assert_eq!(hit.render.quality, Quality::Production);
+            assert_eq!(hit.render.duration_s, PREVIEW_S);
+        }
+        // 프리셋이 없으면 draft 근사다
+        let mut dry = s.clone();
+        dry.render.preset = None;
+        for (_, _, hit) in preview_specs(&dry).unwrap() {
+            assert_eq!(hit.render.quality, Quality::Draft);
+        }
     }
 }

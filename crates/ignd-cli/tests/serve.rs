@@ -92,7 +92,7 @@ fn serve_static_files_and_guards() {
     let (st, body) = srv.request("GET", "/", &[], "");
     assert_eq!(st, 200);
     let html = String::from_utf8(body).unwrap();
-    assert!(html.contains("<canvas id=\"pad\"") && html.contains("단축 근사(draft)"));
+    assert!(html.contains("<canvas id=\"pad\"") && html.contains("연구용 프리셋 전용"));
     assert_eq!(srv.request("GET", "/app.js", &[], "").0, 200);
     assert_eq!(srv.request("GET", "/style.css", &[], "").0, 200);
     assert_eq!(srv.request("GET", "/nope", &[], "").0, 404);
@@ -110,9 +110,18 @@ fn serve_renders_the_default_spec_like_the_cli() {
     let srv = Server::start();
     let (st, body) = srv.request("GET", "/api/default", &[], "");
     assert_eq!(st, 200);
-    let spec = String::from_utf8(body).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    // 기본 명세는 연구용 프리셋의 예제 그대로다(등록 S2)
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/snare_research_close_mic.json");
+    assert!(std::fs::read(example).unwrap() == body);
+    let mut parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(parsed["instrument"]["type"], "membrane.snare");
+    assert_eq!(parsed["render"]["preset"], "research_close_mic");
+    assert_eq!(parsed["render"]["quality"], "production");
+    assert!(parsed["room"].is_null() && parsed["microphones"].is_null());
+    // 시험 시간을 줄이려고 길이만 줄인다(프리셋 production 그대로). 0.1 s면 진단 값 일부가 비어 0.2 s로 둔다.
+    parsed["render"]["duration_s"] = 0.2.into();
+    let spec = parsed.to_string();
     let (st, r) = srv.post_json("/api/render", &spec);
     assert_eq!(st, 200, "{r}");
     let wav = unbase64(r["wav_base64"].as_str().unwrap());
@@ -161,15 +170,15 @@ fn serve_rejects_bad_input_with_400_json() {
     let (st, r) = srv.post_json("/api/render", "{bad");
     assert_eq!(st, 400);
     assert!(r["error"].as_str().unwrap().contains("JSON"));
-    let (_, b) = srv.request("GET", "/api/default", &[], "");
-    let mut spec: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    let mut spec: serde_json::Value = serde_json::from_str(studio_draft_spec()).unwrap();
     spec["instrument"]["batter"]["tension_n_per_m"] = 1e6.into();
     let (st, r) = srv.post_json("/api/render", &spec.to_string());
     assert_eq!(st, 400);
     assert!(r["error"].as_str().unwrap().contains("tension"), "{r}");
-    // 프리뷰 캐시도 같은 검증으로 400, 프리셋(production 전용)은 프리뷰를 만들지 않는다
+    // 프리뷰 캐시도 같은 검증으로 400
     let (st, r) = srv.post_json("/api/preview-cache", &spec.to_string());
     assert_eq!(st, 400, "{r}");
+    // 프리셋은 방·마이크와 함께 쓸 수 없다(이 명세에는 방이 있다): 프리뷰도 같은 검증으로 400
     spec["render"]["preset"] = "research_close_mic".into();
     spec["render"]["quality"] = "production".into();
     spec["instrument"]["batter"]["tension_n_per_m"] = 3000.0.into();
@@ -178,12 +187,68 @@ fn serve_rejects_bad_input_with_400_json() {
     assert!(r["error"].as_str().unwrap().contains("프리셋"), "{r}");
 }
 
+/// 프리셋 미리듣기(experiments/log.md "연구용 프리셋의 연주용 미리듣기 캐시" C4, C6):
+/// 프리셋 미리듣기 A를 보내고 2 s 뒤 같은 요청 B를 보내면 A는 409이고 B를 보낸 뒤 1 s 안에 온다.
+/// B는 production 여섯 타와 프리셋 안내를 돌려준다.
+#[test]
+fn serve_preset_preview_is_production_and_cancellable() {
+    let srv = Server::start();
+    let mut spec: serde_json::Value = serde_json::from_str(ignd_cli_default_spec()).unwrap();
+    spec["render"]["preset"] = "research_close_mic".into();
+    spec["render"]["quality"] = "production".into();
+    let spec = spec.to_string();
+    let (a, b) = std::thread::scope(|s| {
+        let srv = &srv;
+        let spec = &spec;
+        let a = s.spawn(move || {
+            let r = srv.post_json("/api/preview-cache", spec);
+            (r.0, std::time::Instant::now())
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let sent = std::time::Instant::now();
+        let b = s.spawn(move || {
+            let r = srv.post_json("/api/preview-cache", spec);
+            (r, sent.elapsed())
+        });
+        let (a_status, a_done) = a.join().unwrap();
+        let (b_r, b_time) = b.join().unwrap();
+        ((a_status, a_done.duration_since(sent)), (b_r, b_time))
+    });
+    let ((b_status, r), b_time) = b;
+    println!(
+        "프리셋 미리듣기 C4: A {} 응답까지 {:.0} ms, B {} 응답까지 {:.1} s(서버 elapsed {:.1} s)",
+        a.0,
+        a.1.as_secs_f64() * 1e3,
+        b_status,
+        b_time.as_secs_f64(),
+        r["elapsed_ms"].as_f64().unwrap_or(f64::NAN) / 1e3
+    );
+    assert_eq!((a.0, b_status), (409, 200), "{r}");
+    assert!(a.1 <= Duration::from_secs(1), "{:?}", a.1);
+    assert_eq!(r["quality"], "production");
+    assert_eq!(r["preset"]["name"], "research_close_mic");
+    let notice = r["notice"].as_str().unwrap();
+    for want in [
+        "연구용 프리셋",
+        "게이트 미통과",
+        "가상 근접 마이크 믹스(Dry 아님)",
+        "연타의 물리가 아닙니다",
+    ] {
+        assert!(notice.contains(want), "{notice}");
+    }
+    let hits = r["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 6);
+    for h in hits {
+        assert!(h["error"].is_null(), "{h}");
+        assert_eq!(&unbase64(h["wav_base64"].as_str().unwrap())[..4], b"RIFF");
+    }
+}
+
 /// 프리뷰 캐시: 중앙/가장자리 × 약/중/강 여섯 타가 오고, 병렬로 계산해도 단타 렌더와 바이트가 같다.
 #[test]
 fn serve_preview_cache_returns_six_deterministic_hits() {
     let srv = Server::start();
-    let (_, b) = srv.request("GET", "/api/default", &[], "");
-    let spec = String::from_utf8(b).unwrap();
+    let spec = studio_draft_spec().to_string();
     let (st, r) = srv.post_json("/api/preview-cache", &spec);
     assert_eq!(st, 200, "{r}");
     let hits = r["hits"].as_array().unwrap();
@@ -233,8 +298,7 @@ fn serve_preview_cache_returns_six_deterministic_hits() {
 #[test]
 fn serve_drops_superseded_render_requests() {
     let srv = Server::start();
-    let (_, b) = srv.request("GET", "/api/default", &[], "");
-    let spec = String::from_utf8(b).unwrap();
+    let spec = studio_draft_spec().to_string();
     let statuses: Vec<u16> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..3)
             .map(|i| {
@@ -291,6 +355,40 @@ fn serve_tension_field_for_the_heatmap() {
     assert!(v["error"].as_str().unwrap().contains("8러그 평균"));
     let (status, _) = server.request("GET", "/api/tension-field", &[], "");
     assert_eq!(status, 405);
+}
+
+/// 프리셋 없는 명세(draft, 방·마이크 믹스). 화면이 프리셋 전용이 되기 전의 스튜디오 기본 명세이고,
+/// 서버 API가 이런 명세를 계속 받는지 보는 데 쓴다.
+fn studio_draft_spec() -> &'static str {
+    r#"{
+  "schema_version": "0.2-g1",
+  "mode": "realistic",
+  "instrument": {
+    "id": "snare-14x5.5",
+    "type": "membrane.snare",
+    "diameter_m": 0.3556,
+    "depth_m": 0.1397,
+    "batter": { "tension_n_per_m": 3600.0, "area_density_kg_m2": 0.353 },
+    "resonant": { "tension_n_per_m": 4200.0, "area_density_kg_m2": 0.106 },
+    "strainer": { "engaged": true, "wire_count": 20, "wire_tension_n": 5.0,
+                  "wire_density_kg_m": 0.003, "wire_length_m": 0.33, "preload_m": 0.0 },
+    "position_m": [3.6, 3.0, 0.65],
+    "head_damping": "literature"
+  },
+  "performance": [
+    { "time_s": 0.0, "type": "strike", "position_normalized": [0.0, 0.3], "speed_m_s": 5.0 }
+  ],
+  "render": { "sample_rate_hz": 48000, "duration_s": 0.6, "quality": "draft" },
+  "room": { "preset": "recording_studio", "dimensions_m": [8.0, 6.0, 3.5] },
+  "microphones": [
+    { "id": "top", "position_m": [3.702, 3.071, 0.71], "direction": [-0.739, -0.514, -0.435], "pattern": "cardioid" },
+    { "id": "bottom", "position_m": [3.702, 2.929, 0.45], "direction": [-0.738, 0.514, 0.437], "pattern": "cardioid",
+      "invert_polarity": true },
+    { "id": "room", "position_m": [5.6, 4.3, 1.6], "direction": [-0.779, -0.506, -0.37], "pattern": "omni" }
+  ],
+  "mix": { "top": 0.0, "bottom": -3.0, "room": -6.0 }
+}
+"#
 }
 
 fn ignd_cli_default_spec() -> &'static str {

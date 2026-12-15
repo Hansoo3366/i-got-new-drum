@@ -113,7 +113,7 @@ async function renderHit(position, speed) {
   const s = structuredClone(spec);
   s.performance = [{ time_s: 0.0, type: "strike", position_normalized: position, speed_m_s: speed }];
   lastHit = position; drawPad();
-  const what = `r/R ${Math.hypot(...position).toFixed(2)}, ${speed} m/s${s.render.preset ? ", 연구용 프리셋(한 타 약 15–20 s)" : ""}`;
+  const what = `r/R ${Math.hypot(...position).toFixed(2)}, ${speed} m/s`;
   const t0 = performance.now();
   const ctl = renderCtl;
   const tick = () => { if (renderCtl === ctl) setStatus(`렌더 중… ${((performance.now() - t0) / 1000).toFixed(1)} s 경과 (${what})`); };
@@ -186,29 +186,38 @@ function showDiagnosis(body) {
 
 // ---------- 프리뷰 캐시 ----------
 
+// 명세가 바뀌면 이전 캐시는 바로 버린다(새 캐시가 올 때까지 키 연주는 패드처럼 렌더한다).
 function schedulePreview() {
   clearTimeout(previewTimer);
+  cache = null;
   previewTimer = setTimeout(refreshPreview, 150);
 }
 
 async function refreshPreview() {
   if (previewCtl) previewCtl.abort();
   cache = null;
-  if (spec.render.preset) {
-    $("preview").textContent = "프리뷰 캐시: 연구용 프리셋은 production 전용이라 만들지 않습니다. 키 연주도 패드처럼 렌더합니다.";
-    return;
-  }
-  previewCtl = new AbortController();
-  $("preview").textContent = "프리뷰 캐시: 계산 중…";
+  const ctl = new AbortController();
+  previewCtl = ctl;
+  const preset = Boolean(spec.render.preset);
+  const what = preset ? "연구용 프리셋 production 6타" : "6타";
+  const t0 = performance.now();
+  const tick = () => {
+    if (previewCtl === ctl) {
+      $("preview").textContent = `프리뷰 캐시: ${what} 계산 중… ${((performance.now() - t0) / 1000).toFixed(1)} s 경과. 그동안 키 연주는 패드처럼 렌더합니다.`;
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 100);
   try {
     const res = await fetch("/api/preview-cache", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ spec, unhinged: $("unhinged").checked }),
-      signal: previewCtl.signal,
+      signal: ctl.signal,
     });
     const body = await res.json();
-    if (res.status === 409) return;
+    if (res.status === 409 || previewCtl !== ctl) return;
+    clearInterval(timer);
     if (!res.ok) { $("preview").textContent = "프리뷰 캐시 실패: " + body.error; return; }
     const next = { center: {}, edge: {} };
     const errors = [];
@@ -216,11 +225,15 @@ async function refreshPreview() {
       if (hit.error) { errors.push(`${hit.position}/${hit.strength}: ${hit.error}`); continue; }
       next[hit.position][hit.strength] = await decodeTake(hit);
     }
+    // 디코드하는 동안 명세가 바뀌었으면 버린다
+    if (previewCtl !== ctl) return;
     cache = next;
-    $("preview").textContent = `프리뷰 캐시: 6타 ${(body.elapsed_ms / 1000).toFixed(2)} s (스레드 ${body.workers}개). ${body.notice}` +
+    $("preview").textContent = `프리뷰 캐시: 6타 ${(body.elapsed_ms / 1000).toFixed(2)} s (${body.quality}, 스레드 ${body.workers}개). ${body.notice}` +
       (errors.length ? ` 실패: ${errors.join("; ")}` : "");
   } catch (e) {
-    if (e.name !== "AbortError") $("preview").textContent = "프리뷰 캐시 실패: " + e;
+    if (e.name !== "AbortError" && previewCtl === ctl) $("preview").textContent = "프리뷰 캐시 실패: " + e;
+  } finally {
+    clearInterval(timer);
   }
 }
 
@@ -783,6 +796,8 @@ function roomChanged() {
   $("specText").value = JSON.stringify(spec, null, 2);
   drawRoom();
   syncMicTable();
+  // 프리뷰 캐시에 마이크 트랙이 들어 있으므로 방·마이크가 바뀌어도 다시 만든다
+  schedulePreview();
 }
 
 function roomSummary() {
@@ -940,6 +955,7 @@ roomCanvas.addEventListener("pointermove", (ev) => {
     mic.position_m = [p.x, p.y, mic.position_m[2]];
     fitMics();
   }
+  cache = null; // 끄는 동안 명세가 바뀐다. 놓으면(endDrag) 새로 만든다
   drawRoom();
 });
 
@@ -1119,15 +1135,10 @@ $("roomPreset").addEventListener("change", () => {
   });
 });
 
+// 화면이 프리셋 전용인 동안 방 패널(#roomSection)은 숨겨져 있어 이 스위치는 눌리지 않는다.
 $("roomOn").addEventListener("change", () => {
-  if ($("roomOn").checked) { $("preset").checked = false; roomOn(); } else roomOff();
+  if ($("roomOn").checked) roomOn(); else roomOff();
   applyControls();
-});
-// 프리셋은 방·마이크와 함께 쓸 수 없다: 켜면 방을 보관해 두고, 끄면 되살린다.
-let roomByPreset = false;
-$("preset").addEventListener("change", () => {
-  if ($("preset").checked && spec.room) { roomOff(); roomByPreset = true; }
-  else if (!$("preset").checked && roomByPreset) { roomOn(); roomByPreset = false; }
 });
 $("roomPaths").addEventListener("change", drawRoom);
 $("replay").addEventListener("click", () => { ctx(); replay(); });
@@ -1151,16 +1162,26 @@ function syncControls() {
   $("batterOut").textContent = i.batter.tension_n_per_m;
   $("resonantOut").textContent = i.resonant.tension_n_per_m;
   $("strainer").checked = i.strainer.engaged;
-  $("preset").checked = Boolean(spec.render.preset);
-  // 프리셋은 이미 문헌 막 손실을 쓴다
-  $("literature").checked = Boolean(spec.render.preset) || spec.instrument.head_damping === "literature";
-  $("literature").disabled = Boolean(spec.render.preset);
   $("unhinged").checked = spec.mode === "unhinged";
   $("specText").value = JSON.stringify(spec, null, 2);
   syncLugs();
   syncRoomPanel();
   scheduleField();
   drawPad();
+}
+
+// 이 화면은 연구용 프리셋 전용이다. 프리셋은 head_damping, 방, 마이크, 믹스를 받지 않으므로 뺀다.
+// 뺀 항목의 이름을 돌려준다.
+function usePreset(s) {
+  const dropped = [];
+  if (s.instrument.head_damping !== undefined) { delete s.instrument.head_damping; dropped.push("head_damping"); }
+  if (s.instrument.position_m !== undefined) { delete s.instrument.position_m; dropped.push("position_m"); }
+  for (const k of ["room", "microphones", "mix"]) {
+    if (s[k] !== undefined) { delete s[k]; dropped.push(k); }
+  }
+  s.render.preset = "research_close_mic";
+  s.render.quality = "production";
+  return dropped;
 }
 
 // 체크박스·KeyS용. 장력은 읽지 않는다: 슬라이더 범위(1500–6000) 밖의 값(불러온 명세, --unhinged)을
@@ -1170,15 +1191,7 @@ function applyControls() {
   i.strainer.engaged = $("strainer").checked;
   // 스트레이너는 처음부터 이 상태(전환 이벤트는 패드에서 쓰지 않음)
   spec.performance = spec.performance.filter((e) => e.type === "strike");
-  if ($("preset").checked || !$("literature").checked) delete i.head_damping;
-  else i.head_damping = "literature";
-  if ($("preset").checked) {
-    spec.render.preset = "research_close_mic";
-    spec.render.quality = "production";
-  } else {
-    delete spec.render.preset;
-    spec.render.quality = "draft";
-  }
+  usePreset(spec);
   spec.mode = $("unhinged").checked ? "unhinged" : "realistic";
   syncControls();
   schedulePreview();
@@ -1199,7 +1212,7 @@ for (const id of ["batter", "resonant"]) {
     applyControls();
   });
 }
-for (const id of ["strainer", "preset", "unhinged", "literature"]) {
+for (const id of ["strainer", "unhinged"]) {
   $(id).addEventListener("change", applyControls);
 }
 
@@ -1217,10 +1230,12 @@ $("load").addEventListener("click", () => {
   try {
     const s = JSON.parse($("specText").value);
     if (!s.instrument || !s.render) throw new Error("instrument와 render가 있는 SnareSpec이어야 합니다");
+    const dropped = usePreset(s);
     spec = s;
     syncControls();
     schedulePreview();
-    setStatus("명세를 불러왔습니다. 검증은 서버가 합니다");
+    setStatus("명세를 불러왔습니다. 검증은 서버가 합니다" +
+      (dropped.length ? `. 이 화면은 연구용 프리셋 전용이라 ${dropped.join(", ")}을(를) 뺐습니다` : ""));
   } catch (e) {
     setStatus("불러오기 실패: " + e.message, true);
   }
@@ -1230,7 +1245,7 @@ async function init() {
   try {
     await loadRoomPresets();
     spec = await (await fetch("/api/default")).json();
-    if (spec.mix) listen = listenWant = "mix";
+    usePreset(spec);
     syncControls();
     setStatus("패드를 클릭하거나 F/J/G/H를 누르세요");
     refreshPreview();

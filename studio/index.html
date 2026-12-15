@@ -10,7 +10,7 @@
 <body>
 <header>
   <h1>ignd 패드</h1>
-  <p class="notice" id="notice">프리뷰는 단축 근사(draft)입니다. 0.4 s, 내부 48 kHz(고역 에일리어싱이 남음). 패드 클릭은 아래 설정 그대로 렌더합니다.</p>
+  <p class="notice" id="notice">이 화면은 연구용 프리셋 전용입니다(research_close_mic, production, 게이트 미통과). 키 연주는 미리 렌더한 여섯 타를 바로 재생합니다. 설정을 바꾸면 여섯 타를 다시 계산합니다(약 13초). 패드 클릭은 그 자리를 새로 렌더합니다(한 타 약 10초).</p>
 </header>
 <main>
   <section class="pad-area">
@@ -43,6 +43,8 @@
       <button type="button" id="lugEven">러그를 평균으로</button>
     </div>
 
+    <!-- 연구용 프리셋은 room/microphones를 받지 않아 이 패널을 숨긴다(experiments/log.md "스튜디오를 연구용 프리셋 전용으로"). -->
+    <div id="roomSection" hidden>
     <h2>공간·마이크</h2>
     <label class="toggle"><input type="checkbox" id="roomOn"> 방 안에서 가상 마이크로 녹음</label>
     <div id="roomPanel" hidden>
@@ -70,6 +72,7 @@
         <button type="button" id="replay">마지막 렌더 다시 듣기</button>
       </div>
     </div>
+    </div>
   </section>
 
   <section class="controls">
@@ -81,8 +84,6 @@
       <input type="range" id="resonant" min="1500" max="6000" step="10">
     </label>
     <label class="toggle"><input type="checkbox" id="strainer"> 스트레이너 ON</label>
-    <label class="toggle"><input type="checkbox" id="literature"> 막 손실: 문헌 값 (head_damping: literature, 끄면 기존 추정값)</label>
-    <label class="toggle"><input type="checkbox" id="preset"> 연구용 프리셋 (research_close_mic, production, 한 타 약 15–20초. 렌더 중 경과 시간이 상태 줄에 보이고, 새로 치면 이전 렌더는 바로 끊깁니다)</label>
     <label class="toggle"><input type="checkbox" id="unhinged"> --unhinged (물성·치수 제한 해제)</label>
     <fieldset>
       <legend>패드 클릭 세기</legend>
